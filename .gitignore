@@ -1,12 +1,25 @@
-# Byte-compiled / optimized / DLL files
+# ==============================================================================
+# Git Ignore Rules - Texas Power Fleet Operations Research Project
+# ==============================================================================
+
+# Generated Results and Output Artifacts
+results/
+*.png
+*.pdf
+
+# Presentations and Binary Office Files
+*.pptx
+*.ppt
+*.docx
+*.xlsx.tmp
+
+# Python Byte-compiled / Optimized / DLL files
 __pycache__/
 *.py[cod]
 *$py.class
-
-# C extensions
 *.so
 
-# Distribution / packaging
+# Distribution / Packaging
 .Python
 build/
 develop-eggs/
@@ -33,16 +46,27 @@ env/
 ENV/
 env.bak/
 venv.bak/
+bin/
+include/
+Lib/
+Scripts/
 
-# Jupyter Notebook checkpoints
+# Streamlit Local Runtime & Secrets
+.streamlit/secrets.toml
+.streamlit/app.log
+
+# Jupyter Notebook Checkpoints
 .ipynb_checkpoints/
+*/.ipynb_checkpoints/*
 
-# IDEs and Editors
+# IDEs, Editors & Workspaces
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
+*.sublime-project
+*.sublime-workspace
 
 # Operating System Files
 .DS_Store
@@ -54,7 +78,7 @@ ehthumbs.db
 Thumbs.db
 desktop.ini
 
-# Testing and Coverage
+# Testing, Coverage & Profiling
 .tox/
 .nox/
 .coverage
@@ -67,10 +91,8 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 
-# Logs and temporary files
+# Logs, Dumps & Temp Files
 *.log
 *.tmp
-
-# Presentations and office binaries
-*.pptx
-*.ppt
+*.bak
+*.orig

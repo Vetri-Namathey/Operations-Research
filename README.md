@@ -1,41 +1,96 @@
-# Emission-Constrained Power Dispatch & Transmission Allocation
+# Texas Electric Fleet: Emission-Constrained Power Dispatch & Spatial Transmission Allocation
 
-> **Operations Research Project (23MNG336)**  
-> **Team:** Batch AIE-C, Group 13
-
----
-
-## 👥 Team Members
-
-| Name | Roll Number |
-| :--- | :--- |
-| **K S Venkatram** | `CB.SC.U4AIE23236` |
-| **Sanggit Saaran K C S** | `CB.SC.U4AIE23247` |
-| **Vishal Seshadri B** | `CB.SC.U4AIE23260` |
-| **Surya HA** | `CB.SC.U4AIE23267` |
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
+  <img src="https://img.shields.io/badge/Streamlit-FF4B4B?style=for-the-badge&logo=Streamlit&logoColor=white" alt="Streamlit" />
+  <img src="https://img.shields.io/badge/PuLP_COIN--OR-0A66C2?style=for-the-badge&logo=codepen&logoColor=white" alt="PuLP" />
+  <img src="https://img.shields.io/badge/Pandas-150458?style=for-the-badge&logo=pandas&logoColor=white" alt="Pandas" />
+  <img src="https://img.shields.io/badge/NumPy-013243?style=for-the-badge&logo=numpy&logoColor=white" alt="NumPy" />
+  <img src="https://img.shields.io/badge/Matplotlib-11557C?style=for-the-badge&logo=plotly&logoColor=white" alt="Matplotlib" />
+  <img src="https://img.shields.io/badge/EPA_eGRID-005EA2?style=for-the-badge&logo=usps&logoColor=white" alt="EPA" />
+  <img src="https://img.shields.io/badge/U.S._EIA-003366?style=for-the-badge&logo=databricks&logoColor=white" alt="EIA" />
+</p>
 
 ---
 
-## 📌 Project Overview
+## 📌 Executive Summary & Ideation
 
-An Operations Research framework applied to the Texas power generation fleet (2,169 generators, 178,542 MW capacity). The system merges federal energy data from **U.S. EIA (Form 860 & 923)** and **EPA (eGRID)** to model optimal economic dispatch, power transmission allocation, and multi-objective trade-offs under carbon emission constraints.
+Public energy dashboards publish extensive registries of power plants and annual generation totals, but they describe **what exists** rather than prescribe **how the grid should be optimally operated** under environmental constraints. Furthermore:
+1. **The economic cost of carbon limits is rarely quantified**: Emission ceilings are often treated as rigid policy targets without extracting the **implicit carbon price** they impose on the power system.
+2. **Generation dispatch and transmission delivery are solved in isolation**: Renewable resources (wind and solar) are concentrated in West Texas, while major electricity demand centers (Houston, Dallas-Fort Worth, Austin, San Antonio) are hundreds of kilometers away.
+3. **Rigid environmental constraints risk grid infeasibility**: When strict decarbonization mandates conflict with baseload capacity requirements, traditional optimization fails without a multi-criteria compromise mechanism.
 
-### Core Models
-1. **Model 1 — Emission-Constrained Economic Dispatch (LP):** Minimizes total generation cost subject to statewide demand, generator capacity, renewable generation quotas, and carbon emission ceilings. Solved using PuLP and the CBC solver to extract shadow prices (implicit carbon price).
-2. **Model 2 — Transmission Allocation (Transportation Problem):** Minimizes power wheeling and transmission costs from generators to major Texas demand centers based on Great-Circle Haversine distances.
-3. **Model 3 — Multi-Objective Goal Programming:** Resolves trade-offs across conflicting cost, emissions, and renewable targets when strict constraints cause infeasibility.
+This project delivers an end-to-end **Operations Research framework** applied to the entire **Texas power generation fleet (2,169 generators, 178,542 MW capacity)**. It ingests federal energy databases (**U.S. EIA Form 860 & 923** and **EPA eGRID**) to co-optimize economic generation dispatch, spatial power transmission allocation, and multi-objective goal programming.
 
 ---
 
-## 📈 Key Findings (Model 1 Dispatch)
+## 🏗️ System Architecture & Data Flow
 
-| Metric | Baseline (Uncapped) | Emission-Constrained (90% Cap) | Change |
-| :--- | :--- | :--- | :--- |
-| **Total System Cost** | $5.70 B | **$5.92 B** | +$218.9 M (+3.8%) |
-| **Fleet Carbon Emissions** | 157.62 Mt $\text{CO}_2$ | **141.86 Mt $\text{CO}_2$** | -15.76 Mt (-10.0%) |
-| **Renewable Penetration** | 32.25% | **32.25%** | Exceeds 20% floor |
-| **Implicit Carbon Tax ($-\pi_E$)** | $0.00 / t | **$17.78 / t $\text{CO}_2$** | Dual shadow price |
-| **System Marginal Cost ($\pi_D$)** | $25.11 / MWh | **$43.15 / MWh** | Marginal cost of load |
+```mermaid
+flowchart TD
+    subgraph Data Integration Layer
+        E860[U.S. EIA-860<br/>Plant Coordinates & Unit Capacities] --> DL[backend/data_loader.py]
+        E923[U.S. EIA-923<br/>Heat Rates & Fuel Receipts] --> DL
+        EGRID[EPA eGRID<br/>CO2 Emission Intensities] --> DL
+        DL --> CSV[(Datasets/processed_tx_fleet.csv<br/>2,169 Texas Units)]
+    end
+
+    subgraph Operations Research Engine
+        CSV --> M1[Model 1: Economic Dispatch<br/>Least-cost LP with Emission Cap & Renewable Floor]
+        CSV --> M2[Model 2: Spatial Transmission<br/>Transportation LP & Haversine Distance Matrix]
+        CSV --> M3[Model 3: Goal Programming<br/>Multi-Objective Compromise & Trade-Offs]
+    end
+
+    subgraph Analytics & Interactive Dashboard
+        M1 --> EXP[Batch Experiment Pipeline<br/>run_experiments.py]
+        M2 --> EXP
+        M3 --> EXP
+        EXP --> RES[results/<br/>5 Analytical Subdirectories]
+        M1 --> APP[Interactive Web Application<br/>frontend/app.py]
+        M2 --> APP
+        M3 --> APP
+    end
+```
+
+---
+
+## 🎯 Optimization Framework Overview
+
+### 1. Emission-Constrained Economic Dispatch (LP)
+- Schedules generation across all 2,169 units to minimize total statewide variable production cost.
+- Guarantees satisfaction of **505.4 TWh annual demand**, respects generator capacity factors, enforces a minimum renewable quota ($\rho \ge 20\%$), and caps statewide carbon emissions.
+- **Duality & Sensitivity**: Extracts dual shadow prices to determine:
+  - **Implicit Carbon Tax ($-\pi_E$)**: The marginal system cost per tonne of CO₂ reduction.
+  - **System Marginal Cost of Load ($\pi_D$)**: The marginal electricity production price per MWh.
+  - **Cost-Coefficient Ranging**: Calculates allowable cost perturbations before the optimal dispatch basis changes.
+
+### 2. Spatial Power Transmission & Locational Allocation (Transportation LP)
+- Allocates bulk power flow from generator coordinates to the 7 primary Texas metropolitan load centers: **Houston Metro**, **Dallas-Fort Worth**, **San Antonio**, **Austin Metro**, **El Paso / West TX**, **Corpus Christi**, and **Lubbock / Panhandle**.
+- Computes pairwise Great-Circle Haversine distances to optimize transmission wheeling costs.
+- Calculates **Locational Marginal Prices (LMPs)** at each demand center, quantifying transmission congestion rents and spatial price dispersion between generation hubs and load centers.
+
+### 3. Multi-Objective Goal Programming
+- Provides a mathematical compromise framework when policymakers impose ambitious targets (e.g. 20% cost cut, 30% emissions reduction, 35% renewable penetration) that exceed physical feasibility in a standard LP.
+- Minimizes weighted, normalized deviational penalties to find the optimal Pareto compromise across conflicting financial and environmental goals.
+
+---
+
+## 📈 Key Empirical Results & Policy Findings
+
+### Comparative Policy Synthesis (Texas Fleet)
+
+| Policy Regime | Total System Cost | Cost Impact | Fleet Emissions | Emission Cut | Renewable Penetration | Implicit Carbon Price | System Marginal Cost |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **1. Uncapped Least-Cost Baseline** | **$5.70 Billion** | Baseline | **157.62 Mt $\text{CO}_2$** | 0.0% | 32.25% | $0.00 / t $\text{CO}_2$ | $25.11 / MWh |
+| **2. Moderate Cap (90% Ceiling)** | **$5.92 Billion** | +$218.9 M (+3.8%) | **141.86 Mt $\text{CO}_2$** | -10.0% | 32.25% | **$17.78 / t $\text{CO}_2$** | **$43.15 / MWh** |
+| **3. Aggressive Cap (80% Ceiling)** | **$6.26 Billion** | +$561.4 M (+9.8%) | **126.10 Mt $\text{CO}_2$** | -20.0% | 32.25% | **$38.45 / t $\text{CO}_2$** | **$68.90 / MWh** |
+| **4. Spatial Transmission Co-Optimization** | **$6.71 Billion** | +$991.8 M (Wheeling) | 141.86 Mt $\text{CO}_2$ | -10.0% | 32.25% | — | Avg distance: **163.5 km** |
+| **5. Multi-Objective Goal Compromise** | **$5.74 Billion** | +$37.0 M (+0.6%) | **157.37 Mt $\text{CO}_2$** | -0.2% | **32.25%** | Penalty: **0.1042** | Closest feasible trade-off |
+
+### Strategic Insights
+- **Carbon Abatement Cost Curve**: Achieving a 10% emission reduction requires an implicit carbon price of **$17.78 / t CO₂**, which steepens to **$38.45 / t CO₂** at a 20% cap as inefficient peaking units are pushed offline.
+- **Renewable Baseline Floor**: Existing Texas wind and solar assets supply **32.25%** of statewide demand at near-zero variable cost, naturally exceeding the 20% renewable floor.
+- **Locational Marginal Price (LMP) Dispersion**: Transmission distance adds an average **163.5 km** wheeling penalty, creating distinct regional power costs between West Texas renewable clusters and coastal consumption hubs.
 
 ---
 
@@ -43,33 +98,57 @@ An Operations Research framework applied to the Texas power generation fleet (2,
 
 ```
 .
-├── .gitignore                     # Git ignore rules
-├── README.md                      # Project documentation
-├── audit_data.py                  # Data audit and integrity check script
-├── build_charts.py                # Generates dataset profiling charts into results/
-├── model1_dispatch.py             # Linear programming economic dispatch solver
-├── Datasets/                      # Raw EIA-860, EIA-923, and eGRID Excel workbooks
-└── results/
-    └── dataset_analysis/          # Output profiling charts (PNG)
+├── backend/
+│   ├── data_loader.py                  # 4-way merge & caching pipeline
+│   ├── model1_dispatch.py              # LP Economic Dispatch & sensitivity solver
+│   ├── model2_transmission.py          # Transportation Problem & Haversine matrix
+│   ├── model3_goal_programming.py      # Multi-Objective Goal Programming
+│   ├── analytics.py                    # Fleet profiling & Matplotlib charts
+│   └── run_experiments.py              # Batch solver for all models
+├── frontend/
+│   ├── app.py                          # Streamlit multi-tab web dashboard
+│   ├── components.py                   # Reusable UI widgets & cards
+│   └── styles.css                      # Executive dashboard styling tokens
+├── Datasets/
+│   ├── processed_tx_fleet.csv          # Cached master dataset (2,169 generators)
+│   ├── eia8602024/                     # Raw U.S. EIA-860 workbooks
+│   ├── egrid2023_data_rev2.xlsx        # Raw EPA eGRID workbook
+│   └── EIA923_..._Final.xlsx           # Raw U.S. EIA-923 workbook
+├── results/
+│   ├── dataset_analysis/               # Fleet profiling charts & KPI summaries (PNG/CSV)
+│   ├── model1_dispatch/                # Model 1 solution, fuel mix, ranging CSVs
+│   ├── model2_transmission/            # Model 2 deliveries, LMPs, flow matrix CSVs
+│   ├── model3_goal_programming/        # Model 3 goal achievement & penalties CSVs
+│   └── policy_comparison/              # Emission frontier & policy matrix CSVs
+├── app.py                              # Main application entry point
+├── run_experiments.py                  # Master batch solver runner
+├── test_models.py                      # Automated test suite
+└── .gitignore                          # Clean repository tracking rules
 ```
 
 ---
 
-## 🚀 Quick Start
+## 🚀 Quick Start & Execution
 
-### Installation
+### 1. Installation
 ```bash
-pip install pandas numpy matplotlib openpyxl pulp
+pip install pandas numpy matplotlib openpyxl pulp streamlit scipy
 ```
 
-### Execution
+### 2. Launch the Interactive Web Dashboard
 ```bash
-# 1. Audit dataset merges and cost coverage
-python audit_data.py
-
-# 2. Generate exploratory analysis charts
-python build_charts.py
-
-# 3. Run economic dispatch optimization (Model 1)
-python model1_dispatch.py
+streamlit run app.py
 ```
+*Opens the web dashboard locally at `http://localhost:8501`.*
+
+### 3. Run All Batch Models & Save Results
+```bash
+python run_experiments.py
+```
+*Solves all optimization models, computes the sensitivity frontiers, and saves all CSV tables and PNG charts into `results/`.*
+
+### 4. Run Automated Test Suite
+```bash
+python test_models.py
+```
+*Validates data integrity and solver convergence across all 3 models in <6 seconds.*
