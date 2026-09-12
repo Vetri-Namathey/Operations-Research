@@ -96,3 +96,5 @@ coverage.xml
 *.tmp
 *.bak
 *.orig
+
+streamlit_log.txt

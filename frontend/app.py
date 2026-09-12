@@ -12,6 +12,7 @@ Run via:
 
 import os
 import sys
+import io
 import pandas as pd
 import numpy as np
 import streamlit as st
@@ -52,6 +53,7 @@ from frontend.components import (
     render_header,
     render_kpi_card,
     render_shadow_price_box,
+    render_footer,
     plot_fuel_mix_donut
 )
 
@@ -79,6 +81,49 @@ def get_cached_data():
     return df, eligible, kpis
 
 
+# Columns the rest of the pipeline (get_optimization_set, get_fleet_kpis,
+# solve_model1/2/3) actually reads. Used to validate an uploaded CSV before
+# it replaces the cached fleet dataset.
+REQUIRED_FLEET_COLUMNS = [
+    "Plant Code", "Generator ID", "Nameplate Capacity (MW)", "Energy Source 1",
+    "Latitude", "Longitude", "cost_per_mwh_filled", "cost_source",
+    "emission_rate_t_per_mwh", "capacity_factor_clipped", "is_renewable", "max_energy_mwh"
+]
+
+
+def _coerce_fleet_dtypes(raw_df: pd.DataFrame) -> pd.DataFrame:
+    """Mirrors the dtype coercion load_tx_fleet() applies when it reads the cached CSV
+    (backend/data_loader.py), so an uploaded CSV ends up the same shape/dtypes."""
+    coerced = raw_df.copy()
+    coerced["Plant Code"] = pd.to_numeric(coerced["Plant Code"], errors="coerce")
+    coerced["Nameplate Capacity (MW)"] = pd.to_numeric(coerced["Nameplate Capacity (MW)"], errors="coerce")
+    coerced["cost_per_mwh_filled"] = pd.to_numeric(coerced["cost_per_mwh_filled"], errors="coerce")
+    coerced["emission_rate_t_per_mwh"] = pd.to_numeric(coerced["emission_rate_t_per_mwh"], errors="coerce")
+    coerced["capacity_factor_clipped"] = pd.to_numeric(coerced["capacity_factor_clipped"], errors="coerce")
+    coerced["max_energy_mwh"] = pd.to_numeric(coerced["max_energy_mwh"], errors="coerce")
+    coerced["is_renewable"] = coerced["is_renewable"].astype(bool)
+    return coerced
+
+
+@st.cache_data(show_spinner=False)
+def load_uploaded_fleet(file_bytes: bytes) -> pd.DataFrame:
+    """Reads an uploaded CSV into the same shape/columns load_tx_fleet() produces."""
+    raw_df = pd.read_csv(io.BytesIO(file_bytes))
+    missing = [c for c in REQUIRED_FLEET_COLUMNS if c not in raw_df.columns]
+    if missing:
+        raise ValueError(f"missing required column(s): {', '.join(missing)}")
+    return _coerce_fleet_dtypes(raw_df)
+
+
+@st.cache_data(show_spinner=False)
+def get_cached_frontier(fleet_df: pd.DataFrame) -> pd.DataFrame:
+    """Caches the 7-point emission-cap frontier sweep so it isn't re-solved
+    (7 extra LP solves) on every unrelated widget interaction anywhere in the
+    app -- st.tabs() bodies all execute on every rerun regardless of which
+    tab is visually active."""
+    return compute_emission_frontier(df=fleet_df)
+
+
 df, eligible, kpis = get_cached_data()
 
 # --------------------------------------------------------------------------
@@ -88,7 +133,7 @@ with st.sidebar:
     st.image("https://img.icons8.com/isometric/100/electrical.png", width=64)
     st.title("OR Power Suite")
     st.caption("Operations Research Framework (23MNG336)")
-    
+
     st.markdown("---")
     st.markdown("### 👥 Group 13 Team")
     st.markdown(
@@ -101,13 +146,40 @@ with st.sidebar:
     )
     st.caption("Batch: AIE-C · Course: 23MNG336")
     st.markdown("---")
-    
+
+    # --------------------------------------------------------------------
+    # Dataset source: cached fleet CSV, or an uploaded replacement.
+    # Placed before "Data Pipeline Status" and every tab, so a successful
+    # upload is reflected everywhere in the app on this same rerun.
+    # --------------------------------------------------------------------
+    st.markdown("### 📂 Dataset Source")
+    uploaded = st.file_uploader(
+        "Load generator dataset (CSV)",
+        type="csv",
+        help="Optional. Replaces the cached fleet dataset for this session. "
+             "Must contain the same columns as Datasets/processed_tx_fleet.csv."
+    )
+    if uploaded is not None:
+        try:
+            df = load_uploaded_fleet(uploaded.getvalue())
+            eligible = get_optimization_set(df)
+            kpis = get_fleet_kpis(df)
+            st.success(f"Loaded {kpis['total_units']:,} generators, {kpis['total_mw']:,.0f} MW")
+            st.caption(f"Source: uploaded — **{uploaded.name}**")
+        except Exception as exc:
+            st.error(f"Could not load '{uploaded.name}' — {exc}")
+            st.caption(f"Falling back to cached dataset: {kpis['total_units']:,} generators, {kpis['total_mw']:,.0f} MW")
+    else:
+        st.info(f"Loaded {kpis['total_units']:,} generators, {kpis['total_mw']:,.0f} MW")
+        st.caption("Source: cached `Datasets/processed_tx_fleet.csv`")
+
+    st.markdown("---")
     st.markdown("### 📁 Data Pipeline Status")
     st.success(f"✓ {kpis['total_units']:,} Texas Generators Loaded")
     st.info(f"✓ {kpis['total_mw']/1000:,.1f} GW Nameplate Capacity")
     st.info(f"✓ {len(eligible):,} Units in Optimization Set")
-    
-    if st.button("🔄 Clear Cache & Reload Data"):
+
+    if st.button("🔄 Clear Cache & Reload Data", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
 
@@ -153,24 +225,29 @@ with tab1:
     with r1_col1:
         fig1 = plot_installed_capacity_by_source(df)
         st.pyplot(fig1, use_container_width=True)
+        plt.close(fig1)
     with r1_col2:
         fig2 = plot_unit_size_distribution(df)
         st.pyplot(fig2, use_container_width=True)
-        
+        plt.close(fig2)
+
     # Visualizations Row 2
     r2_col1, r2_col2 = st.columns(2)
     with r2_col1:
         fig3 = plot_merit_order_curve(eligible)
         st.pyplot(fig3, use_container_width=True)
+        plt.close(fig3)
     with r2_col2:
         fig4 = plot_cost_vs_emissions(eligible)
         st.pyplot(fig4, use_container_width=True)
-        
+        plt.close(fig4)
+
     # Cost Fill Provenance
     st.markdown("---")
     st.subheader("Data Coverage & Fuel-Cost Imputation Provenance")
     fig5 = plot_cost_source_breakdown(df)
     st.pyplot(fig5, use_container_width=True)
+    plt.close(fig5)
     
     with st.expander("🔍 View Filterable Fleet Master Table (First 100 rows)"):
         fuel_filter = st.multiselect("Filter by Energy Source", options=sorted(df["Energy Source 1"].dropna().unique()), default=["NG", "WND", "SUN", "NUC", "SUB"])
@@ -200,12 +277,14 @@ with tab2:
     
     with col_ctrl:
         st.markdown("#### ⚙️ Policy Parameters")
+        _m1_demand_min, _m1_demand_step = 300.0, 5.0
+        _m1_demand_default = round((float(DEMAND_D_MWH / 1e6) - _m1_demand_min) / _m1_demand_step) * _m1_demand_step + _m1_demand_min
         m1_demand = st.slider(
             "Statewide Demand (TWh / year)",
-            min_value=300.0,
+            min_value=_m1_demand_min,
             max_value=600.0,
-            value=float(DEMAND_D_MWH / 1e6),
-            step=5.0,
+            value=round(_m1_demand_default, 6),
+            step=_m1_demand_step,
             help="Annual electricity demand required by the Texas grid (in Terawatt-hours)."
         ) * 1e6
         
@@ -230,17 +309,29 @@ with tab2:
         m1_ranging = st.checkbox("Compute Cost-Coefficient Ranging Sensitivity", value=True)
         run_m1 = st.button("🚀 Solve Model 1 Dispatch", type="primary", use_container_width=True)
 
-    # Solve Model 1
-    m1_res = solve_model1(
-        df=eligible,
-        demand_mwh=m1_demand,
-        emission_cap_fraction=m1_cap_pct,
-        rho_floor=m1_rho,
-        compute_ranging=m1_ranging
-    )
-    
+    # Persist the current policy-parameter slider values so Tab 3 (Model 2) can
+    # read one consistent demand / renewable-floor figure, regardless of whether
+    # Model 1 has actually been solved yet.
+    st.session_state["m1_demand"] = m1_demand
+    st.session_state["m1_rho"] = m1_rho
+    st.session_state["m1_cap_pct"] = m1_cap_pct
+
+    if run_m1:
+        with st.spinner("Solving Model 1 (CBC linear program)..."):
+            m1_res = solve_model1(
+                df=eligible,
+                demand_mwh=m1_demand,
+                emission_cap_fraction=m1_cap_pct,
+                rho_floor=m1_rho,
+                compute_ranging=m1_ranging
+            )
+        st.session_state["m1_result"] = m1_res
+
     with col_res:
-        if m1_res["status"] == "Optimal":
+        m1_res = st.session_state.get("m1_result")
+        if m1_res is None:
+            st.info("Set the policy parameters and click **Solve Model 1 Dispatch** to run the optimization.")
+        elif m1_res["status"] == "Optimal":
             # KPIs
             m_c1, m_c2, m_c3, m_c4 = st.columns(4)
             with m_c1:
@@ -284,6 +375,7 @@ with tab2:
             with p_c1:
                 donut_fig = plot_fuel_mix_donut(m1_res["fuel_mix"])
                 st.pyplot(donut_fig, use_container_width=True)
+                plt.close(donut_fig)
             with p_c2:
                 st.markdown("##### ⚡ Generation Mix by Fuel Type")
                 disp_mix = m1_res["fuel_mix"].copy()
@@ -341,12 +433,14 @@ with tab3:
     t_c1, t_c2 = st.columns([1, 2.5])
     with t_c1:
         st.markdown("#### ⚙️ Transmission Settings")
+        _tau_min, _tau_step = 0.005, 0.001
+        _tau_default = round((float(DEFAULT_WHEELING_RATE_USD_PER_MWH_KM) - _tau_min) / _tau_step) * _tau_step + _tau_min
         tau_val = st.slider(
             "Transmission Wheeling Rate (τ in $/MWh/km)",
-            min_value=0.005,
+            min_value=_tau_min,
             max_value=0.050,
-            value=float(DEFAULT_WHEELING_RATE_USD_PER_MWH_KM),
-            step=0.002,
+            value=round(_tau_default, 3),
+            step=_tau_step,
             format="$%.3f"
         )
         co_opt = st.radio(
@@ -354,17 +448,45 @@ with tab3:
             options=["Co-Optimized (Generation + Transmission)", "Pure Wheeling Minimization (τ · d_ij)"],
             index=0
         )
-        run_m2 = st.button("🚀 Solve Model 2 Transmission", type="primary", use_container_width=True)
-        
-    m2_res = solve_model2_transmission(
-        df=eligible,
-        total_demand_mwh=DEMAND_D_MWH,
-        tau_wheeling_rate=tau_val,
-        co_optimize=("Co-Optimized" in co_opt)
-    )
-    
+
+        # Demand and renewable floor are linked to Tab 2's current sliders so both
+        # tabs always reflect one consistent scenario. Falls back to Tab 2's own
+        # slider defaults if Tab 2's block hasn't set them yet this run.
+        linked_demand = st.session_state.get("m1_demand", float(DEMAND_D_MWH))
+        linked_rho = st.session_state.get("m1_rho", 0.20)
+        m1_result = st.session_state.get("m1_result")
+        model1_ready = m1_result is not None and m1_result.get("status") == "Optimal"
+
+        st.caption(
+            f"Linked from Model 1: demand = {linked_demand/1e6:,.1f} TWh, renewable floor = {linked_rho:.0%}"
+        )
+        if not model1_ready:
+            st.warning("Run Model 1 first to set a consistent demand and emission scenario.")
+
+        run_m2 = st.button(
+            "🚀 Solve Model 2 Transmission",
+            type="primary",
+            use_container_width=True,
+            disabled=not model1_ready
+        )
+
+    if run_m2 and model1_ready:
+        with st.spinner("Solving Model 2 (transportation LP across demand centers)..."):
+            m2_res = solve_model2_transmission(
+                df=eligible,
+                total_demand_mwh=linked_demand,
+                tau_wheeling_rate=tau_val,
+                co_optimize=("Co-Optimized" in co_opt),
+                emission_cap_tonnes=m1_result["emission_cap"],
+                rho_floor=linked_rho
+            )
+        st.session_state["m2_result"] = m2_res
+
     with t_c2:
-        if m2_res["status"] == "Optimal":
+        m2_res = st.session_state.get("m2_result")
+        if m2_res is None:
+            st.info("Set transmission parameters and click **Solve Model 2 Transmission** to run the optimization.")
+        elif m2_res["status"] == "Optimal":
             k1, k2, k3, k4 = st.columns(4)
             with k1:
                 render_kpi_card("Total Delivered Cost", f"${m2_res['total_delivered_cost']/1e9:.2f} B", f"${m2_res['avg_delivered_cost_per_mwh']:.2f} / MWh delivered", "neutral")
@@ -417,19 +539,25 @@ with tab4:
         w_renew = st.slider("Weight on Renewable Under-target (w₃)", 0.1, 5.0, 1.0, 0.1)
         
         run_m3 = st.button("🚀 Solve Goal Program", type="primary", use_container_width=True)
-        
-    m3_res = solve_model3_goal_programming(
-        df=eligible,
-        cost_target_pct_of_baseline=g_cost_pct,
-        emissions_target_pct_of_baseline=g_emiss_pct,
-        renewable_target_share=g_renew_pct,
-        weight_cost=w_cost,
-        weight_emissions=w_emiss,
-        weight_renewable=w_renew
-    )
-    
+
+    if run_m3:
+        with st.spinner("Solving Model 3 (weighted goal program)..."):
+            m3_res = solve_model3_goal_programming(
+                df=eligible,
+                cost_target_pct_of_baseline=g_cost_pct,
+                emissions_target_pct_of_baseline=g_emiss_pct,
+                renewable_target_share=g_renew_pct,
+                weight_cost=w_cost,
+                weight_emissions=w_emiss,
+                weight_renewable=w_renew
+            )
+        st.session_state["m3_result"] = m3_res
+
     with g_c2:
-        if m3_res["status"] == "Optimal":
+        m3_res = st.session_state.get("m3_result")
+        if m3_res is None:
+            st.info("Set aspiration targets and weights, then click **Solve Goal Program** to run the optimization.")
+        elif m3_res["status"] == "Optimal":
             gk1, gk2, gk3 = st.columns(3)
             with gk1:
                 render_kpi_card(
@@ -469,7 +597,7 @@ with tab5:
     
     st.markdown("#### 📈 Cost-Emission Pareto Frontier Sweep")
     with st.spinner("Computing sensitivity frontier across emission caps..."):
-        frontier_df = compute_emission_frontier(df=eligible)
+        frontier_df = get_cached_frontier(eligible)
         
     st.dataframe(frontier_df, use_container_width=True)
     
@@ -491,7 +619,8 @@ with tab5:
     
     plt.tight_layout()
     st.pyplot(fig_f, use_container_width=True)
-    
+    plt.close(fig_f)
+
     st.markdown("---")
     st.subheader("📥 Export Data Artifacts")
     
@@ -505,13 +634,22 @@ with tab5:
             use_container_width=True
         )
     with e_c2:
-        st.download_button(
-            "📥 Download Model 1 Dispatch CSV",
-            data=m1_res["solution_df"].to_csv(index=False),
-            file_name="model1_dispatch_solution.csv",
-            mime="text/csv",
-            use_container_width=True
-        )
+        m1_res_export = st.session_state.get("m1_result")
+        if m1_res_export is not None and m1_res_export.get("status") == "Optimal":
+            st.download_button(
+                "📥 Download Model 1 Dispatch CSV",
+                data=m1_res_export["solution_df"].to_csv(index=False),
+                file_name="model1_dispatch_solution.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
+        else:
+            st.button(
+                "📥 Download Model 1 Dispatch CSV",
+                disabled=True,
+                use_container_width=True,
+                help="Run Model 1 in the Economic Dispatch tab first."
+            )
     with e_c3:
         st.download_button(
             "📥 Download Emission Frontier CSV",
@@ -520,3 +658,5 @@ with tab5:
             mime="text/csv",
             use_container_width=True
         )
+
+render_footer()

@@ -266,8 +266,8 @@ def solve_model1(
                 "Current Cost ($/MWh)": base_coef,
                 "Allowable Decrease ($/MWh)": dec,
                 "Allowable Increase ($/MWh)": inc,
-                "Lower Bound": "-inf" if dec is None else round(base_coef + dec, 2),
-                "Upper Bound": "+inf" if inc is None else round(base_coef + inc, 2)
+                "Lower Bound": "-inf" if dec is None else f"{base_coef + dec:.2f}",
+                "Upper Bound": "+inf" if inc is None else f"{base_coef + inc:.2f}"
             })
 
     return {

@@ -68,6 +68,24 @@ def render_shadow_price_box(implicit_carbon_price: float, system_marginal_cost: 
     )
 
 
+def render_footer():
+    """Renders a closing footer for the dashboard."""
+    st.markdown(
+        """
+        <div class="app-footer">
+            <span>⚡ OR Power Suite</span>
+            <span class="app-footer-dot">•</span>
+            <span>Texas Electric Fleet Optimization Framework</span>
+            <span class="app-footer-dot">•</span>
+            <span>Data: U.S. EIA Form 860/923 &amp; EPA eGRID2023</span>
+            <span class="app-footer-dot">•</span>
+            <span>Solver: COIN-OR CBC via PuLP</span>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+
 def plot_fuel_mix_donut(fuel_mix_df: pd.DataFrame) -> plt.Figure:
     """Generates a clean donut chart of dispatched fuel mix."""
     fig, ax = plt.subplots(figsize=(7, 4.5), dpi=120)
