@@ -26,6 +26,7 @@ if ROOT_DIR not in sys.path:
 from backend.data_loader import (
     load_tx_fleet,
     get_optimization_set,
+    standardize_fleet_frame,
     DEMAND_D_MWH,
     RENEWABLE_CODES
 )
@@ -43,6 +44,8 @@ from backend.model3_goal_programming import (
 )
 from backend.analytics import (
     get_fleet_kpis,
+    fleet_summary_by_fuel,
+    data_quality_report,
     plot_installed_capacity_by_source,
     plot_unit_size_distribution,
     plot_merit_order_curve,
@@ -81,38 +84,42 @@ def get_cached_data():
     return df, eligible, kpis
 
 
-# Columns the rest of the pipeline (get_optimization_set, get_fleet_kpis,
-# solve_model1/2/3) actually reads. Used to validate an uploaded CSV before
-# it replaces the cached fleet dataset.
-REQUIRED_FLEET_COLUMNS = [
-    "Plant Code", "Generator ID", "Nameplate Capacity (MW)", "Energy Source 1",
-    "Latitude", "Longitude", "cost_per_mwh_filled", "cost_source",
-    "emission_rate_t_per_mwh", "capacity_factor_clipped", "is_renewable", "max_energy_mwh"
-]
+@st.cache_data(show_spinner=False)
+def load_uploaded_fleet(file_bytes: bytes) -> pd.DataFrame:
+    """Reads an uploaded CSV (full processed schema or the simple schema) into the
+    frame the models expect. See backend.data_loader.standardize_fleet_frame."""
+    return standardize_fleet_frame(pd.read_csv(io.BytesIO(file_bytes)))
 
 
-def _coerce_fleet_dtypes(raw_df: pd.DataFrame) -> pd.DataFrame:
-    """Mirrors the dtype coercion load_tx_fleet() applies when it reads the cached CSV
-    (backend/data_loader.py), so an uploaded CSV ends up the same shape/dtypes."""
-    coerced = raw_df.copy()
-    coerced["Plant Code"] = pd.to_numeric(coerced["Plant Code"], errors="coerce")
-    coerced["Nameplate Capacity (MW)"] = pd.to_numeric(coerced["Nameplate Capacity (MW)"], errors="coerce")
-    coerced["cost_per_mwh_filled"] = pd.to_numeric(coerced["cost_per_mwh_filled"], errors="coerce")
-    coerced["emission_rate_t_per_mwh"] = pd.to_numeric(coerced["emission_rate_t_per_mwh"], errors="coerce")
-    coerced["capacity_factor_clipped"] = pd.to_numeric(coerced["capacity_factor_clipped"], errors="coerce")
-    coerced["max_energy_mwh"] = pd.to_numeric(coerced["max_energy_mwh"], errors="coerce")
-    coerced["is_renewable"] = coerced["is_renewable"].astype(bool)
-    return coerced
+STAT_OPTIONS = {
+    "fuel_table": "Summary statistics by fuel",
+    "describe": "Descriptive statistics (numeric columns)",
+    "quality": "Data quality & eligibility report",
+    "capacity": "Chart: installed capacity by fuel",
+    "size": "Chart: unit-size distribution",
+    "merit": "Chart: merit-order supply curve",
+    "cost_em": "Chart: cost vs. emission intensity",
+    "provenance": "Chart: fuel-cost data provenance",
+}
+_CHART_FUNCS = {
+    "capacity": (plot_installed_capacity_by_source, "all"),
+    "size": (plot_unit_size_distribution, "all"),
+    "merit": (plot_merit_order_curve, "eligible"),
+    "cost_em": (plot_cost_vs_emissions, "eligible"),
+    "provenance": (plot_cost_source_breakdown, "all"),
+}
 
 
 @st.cache_data(show_spinner=False)
-def load_uploaded_fleet(file_bytes: bytes) -> pd.DataFrame:
-    """Reads an uploaded CSV into the same shape/columns load_tx_fleet() produces."""
-    raw_df = pd.read_csv(io.BytesIO(file_bytes))
-    missing = [c for c in REQUIRED_FLEET_COLUMNS if c not in raw_df.columns]
-    if missing:
-        raise ValueError(f"missing required column(s): {', '.join(missing)}")
-    return _coerce_fleet_dtypes(raw_df)
+def chart_png(kind: str, fleet_df: pd.DataFrame, eligible_df: pd.DataFrame) -> bytes:
+    """Renders one analytics chart to PNG bytes. Cached per dataset, so reruns don't
+    rebuild figures, and every figure is closed (no matplotlib figure leak)."""
+    func, which = _CHART_FUNCS[kind]
+    fig = func(fleet_df if which == "all" else eligible_df)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=110, bbox_inches="tight")
+    plt.close(fig)
+    return buf.getvalue()
 
 
 @st.cache_data(show_spinner=False)
@@ -130,7 +137,7 @@ df, eligible, kpis = get_cached_data()
 # SIDEBAR
 # --------------------------------------------------------------------------
 with st.sidebar:
-    st.image("https://img.icons8.com/isometric/100/electrical.png", width=64)
+    st.markdown('<div style="font-size:44px;line-height:1;margin-bottom:4px;">⚡</div>', unsafe_allow_html=True)
     st.title("OR Power Suite")
     st.caption("Operations Research Framework (23MNG336)")
 
@@ -156,14 +163,17 @@ with st.sidebar:
     uploaded = st.file_uploader(
         "Load generator dataset (CSV)",
         type="csv",
-        help="Optional. Replaces the cached fleet dataset for this session. "
-             "Must contain the same columns as Datasets/processed_tx_fleet.csv."
+        help="Optional. Replaces the built-in Texas fleet for this session. Accepts the full "
+             "processed schema (Datasets/processed_tx_fleet.csv) or the simple template below "
+             "(missing derived columns are computed automatically)."
     )
+    dataset_label = "cached Texas fleet"
     if uploaded is not None:
         try:
             df = load_uploaded_fleet(uploaded.getvalue())
             eligible = get_optimization_set(df)
             kpis = get_fleet_kpis(df)
+            dataset_label = f"uploaded: {uploaded.name}"
             st.success(f"Loaded {kpis['total_units']:,} generators, {kpis['total_mw']:,.0f} MW")
             st.caption(f"Source: uploaded — **{uploaded.name}**")
         except Exception as exc:
@@ -173,11 +183,34 @@ with st.sidebar:
         st.info(f"Loaded {kpis['total_units']:,} generators, {kpis['total_mw']:,.0f} MW")
         st.caption("Source: cached `Datasets/processed_tx_fleet.csv`")
 
+    _template = (
+        get_cached_data()[0]
+        [["Plant Code", "Generator ID", "Nameplate Capacity (MW)", "Energy Source 1",
+          "Latitude", "Longitude", "cost_per_mwh_filled", "emission_rate_t_per_mwh", "capacity_factor_clipped"]]
+        .rename(columns={"cost_per_mwh_filled": "cost_per_mwh", "capacity_factor_clipped": "capacity_factor"})
+        .head(25)
+    )
+    st.download_button(
+        "⬇ Download simple CSV template",
+        data=_template.to_csv(index=False),
+        file_name="generator_dataset_template.csv",
+        mime="text/csv",
+        use_container_width=True,
+    )
+
+    # A different dataset invalidates every previously solved model and generated statistic.
+    _sig = (dataset_label, len(df), round(float(kpis["total_mw"]), 1))
+    if st.session_state.get("dataset_sig") != _sig:
+        for _k in ("m1_result", "m2_result", "m3_result", "stats_selection"):
+            st.session_state.pop(_k, None)
+        st.session_state["dataset_sig"] = _sig
+
     st.markdown("---")
     st.markdown("### 📁 Data Pipeline Status")
-    st.success(f"✓ {kpis['total_units']:,} Texas Generators Loaded")
+    st.success(f"✓ {kpis['total_units']:,} Generators Loaded")
     st.info(f"✓ {kpis['total_mw']/1000:,.1f} GW Nameplate Capacity")
     st.info(f"✓ {len(eligible):,} Units in Optimization Set")
+    st.info(f"✓ {eligible['max_energy_mwh'].sum()/1e6:,.0f} TWh deliverable energy")
 
     if st.button("🔄 Clear Cache & Reload Data", use_container_width=True):
         st.cache_data.clear()
@@ -186,7 +219,7 @@ with st.sidebar:
 # --------------------------------------------------------------------------
 # MAIN APP
 # --------------------------------------------------------------------------
-render_header()
+render_header(kpis['total_units'], kpis['total_mw'])
 
 tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "📊 Fleet Analytics & Profiling",
@@ -208,58 +241,72 @@ with tab1:
     # KPI Row
     c1, c2, c3, c4, c5 = st.columns(5)
     with c1:
-        render_kpi_card("Total Generators", f"{kpis['total_units']:,}", "Operable Texas units", "neutral")
+        render_kpi_card("Total Generators", f"{kpis['total_units']:,}", "Operable units in dataset", "neutral")
     with c2:
-        render_kpi_card("Total Capacity", f"{kpis['total_mw']/1000:,.1f} GW", "178,542 MW nameplate", "positive")
+        render_kpi_card("Total Capacity", f"{kpis['total_mw']/1000:,.1f} GW", f"{kpis['total_mw']:,.0f} MW nameplate", "positive")
     with c3:
         render_kpi_card("Renewable Share", f"{kpis['renewable_share_pct']:.1f}%", f"{kpis['renewable_mw']/1000:,.1f} GW wind/solar/hydro", "positive")
     with c4:
         render_kpi_card("Fossil Fleet", f"{kpis['fossil_share_pct']:.1f}%", f"{kpis['fossil_mw']/1000:,.1f} GW gas & coal", "neutral")
     with c5:
-        render_kpi_card("Annual Retail Demand", f"{DEMAND_D_MWH/1e6:,.1f} TWh", "Texas 2024 (EIA Profile)", "neutral")
+        render_kpi_card("Annual Retail Demand", f"{DEMAND_D_MWH/1e6:,.1f} TWh",
+                        f"Texas 2024 (EIA) · fleet can deliver {eligible['max_energy_mwh'].sum()/1e6:,.0f} TWh", "neutral")
         
     st.markdown("<br>", unsafe_allow_html=True)
     
-    # Visualizations Row 1
-    r1_col1, r1_col2 = st.columns(2)
-    with r1_col1:
-        fig1 = plot_installed_capacity_by_source(df)
-        st.pyplot(fig1, use_container_width=True)
-        plt.close(fig1)
-    with r1_col2:
-        fig2 = plot_unit_size_distribution(df)
-        st.pyplot(fig2, use_container_width=True)
-        plt.close(fig2)
+    # ------------------------------------------------------------------
+    # Statistics on demand: the user picks analyses, then generates them.
+    # ------------------------------------------------------------------
+    st.markdown("#### 🧮 Statistics on demand")
+    st.caption("Choose which analyses to run on the dataset currently loaded, then press **Generate statistics**.")
+    stat_choice = st.multiselect(
+        "Analyses to generate",
+        options=list(STAT_OPTIONS.keys()),
+        default=["fuel_table", "capacity"],
+        format_func=lambda k: STAT_OPTIONS[k],
+        key="stat_choice",
+    )
+    sb1, sb2, _sb3 = st.columns([1.2, 0.8, 3])
+    with sb1:
+        if st.button("📊 Generate statistics", type="primary", use_container_width=True,
+                     disabled=not stat_choice, key="btn_generate_stats"):
+            st.session_state["stats_selection"] = list(stat_choice)
+    with sb2:
+        if st.button("Clear results", use_container_width=True, key="btn_clear_stats"):
+            st.session_state.pop("stats_selection", None)
 
-    # Visualizations Row 2
-    r2_col1, r2_col2 = st.columns(2)
-    with r2_col1:
-        fig3 = plot_merit_order_curve(eligible)
-        st.pyplot(fig3, use_container_width=True)
-        plt.close(fig3)
-    with r2_col2:
-        fig4 = plot_cost_vs_emissions(eligible)
-        st.pyplot(fig4, use_container_width=True)
-        plt.close(fig4)
+    selected_stats = st.session_state.get("stats_selection")
+    if not selected_stats:
+        st.info("No statistics generated yet. Pick analyses above and click **Generate statistics**.")
+    else:
+        if "fuel_table" in selected_stats:
+            st.markdown("##### Summary statistics by fuel")
+            st.dataframe(fleet_summary_by_fuel(df), use_container_width=True, hide_index=True)
+        if "describe" in selected_stats:
+            st.markdown("##### Descriptive statistics (numeric columns)")
+            _num_cols = ["Nameplate Capacity (MW)", "cost_per_mwh_filled", "emission_rate_t_per_mwh",
+                         "capacity_factor_clipped", "max_energy_mwh"]
+            st.dataframe(df[_num_cols].describe().T.round(3), use_container_width=True)
+        if "quality" in selected_stats:
+            st.markdown("##### Data quality & eligibility")
+            st.dataframe(data_quality_report(df), use_container_width=True, hide_index=True)
+        chart_keys = [k for k in ("capacity", "size", "merit", "cost_em", "provenance") if k in selected_stats]
+        for i in range(0, len(chart_keys), 2):
+            for col, key in zip(st.columns(2), chart_keys[i:i + 2]):
+                with col:
+                    st.image(chart_png(key, df, eligible), use_container_width=True)
 
-    # Cost Fill Provenance
-    st.markdown("---")
-    st.subheader("Data Coverage & Fuel-Cost Imputation Provenance")
-    fig5 = plot_cost_source_breakdown(df)
-    st.pyplot(fig5, use_container_width=True)
-    plt.close(fig5)
-    
     with st.expander("🔍 View Filterable Fleet Master Table (First 100 rows)"):
-        fuel_filter = st.multiselect("Filter by Energy Source", options=sorted(df["Energy Source 1"].dropna().unique()), default=["NG", "WND", "SUN", "NUC", "SUB"])
+        _fuel_options = sorted(df["Energy Source 1"].dropna().unique())
+        _fuel_default = [f for f in ["NG", "WND", "SUN", "NUC", "SUB"] if f in _fuel_options] or _fuel_options[:5]
+        fuel_filter = st.multiselect("Filter by Energy Source", options=_fuel_options, default=_fuel_default)
         filtered_view = df[df["Energy Source 1"].isin(fuel_filter)]
-        st.dataframe(
-            filtered_view[[
-                "Plant Code", "Generator ID", "Energy Source 1", "Prime Mover",
-                "Nameplate Capacity (MW)", "cost_per_mwh_filled", "emission_rate_t_per_mwh",
-                "capacity_factor_clipped", "cost_source", "Latitude", "Longitude"
-            ]].head(100),
-            use_container_width=True
-        )
+        _table_cols = [c for c in [
+            "Plant Code", "Generator ID", "Energy Source 1", "Prime Mover",
+            "Nameplate Capacity (MW)", "cost_per_mwh_filled", "emission_rate_t_per_mwh",
+            "capacity_factor_clipped", "cost_source", "Latitude", "Longitude"
+        ] if c in filtered_view.columns]
+        st.dataframe(filtered_view[_table_cols].head(100), use_container_width=True)
 
 # ==========================================================================
 # TAB 2: MODEL 1 - LP ECONOMIC DISPATCH
@@ -277,16 +324,18 @@ with tab2:
     
     with col_ctrl:
         st.markdown("#### ⚙️ Policy Parameters")
-        _m1_demand_min, _m1_demand_step = 300.0, 5.0
-        _m1_demand_default = round((float(DEMAND_D_MWH / 1e6) - _m1_demand_min) / _m1_demand_step) * _m1_demand_step + _m1_demand_min
-        m1_demand = st.slider(
-            "Statewide Demand (TWh / year)",
-            min_value=_m1_demand_min,
-            max_value=600.0,
-            value=round(_m1_demand_default, 6),
-            step=_m1_demand_step,
-            help="Annual electricity demand required by the Texas grid (in Terawatt-hours)."
-        ) * 1e6
+        # Integer GWh slider: the default (Texas 2024 retail sales) lands exactly on the grid,
+        # so the UI reproduces the documented results, and there is no float step-alignment risk.
+        m1_demand_gwh = st.slider(
+            "Statewide Demand (GWh / year)",
+            min_value=300_000,
+            max_value=600_000,
+            value=int(round(DEMAND_D_MWH / 1000.0)),
+            step=1,
+            help="Annual electricity demand (GWh). Default = Texas 2024 retail sales (EIA), 505.431 TWh."
+        )
+        st.caption(f"= {m1_demand_gwh / 1000:,.3f} TWh per year")
+        m1_demand = float(m1_demand_gwh) * 1000.0
         
         m1_cap_pct = st.slider(
             "Carbon Emission Cap (E as % of Uncapped Baseline)",
@@ -424,8 +473,8 @@ with tab2:
 with tab3:
     st.subheader("Model 2 — Power Transmission & Spatial Allocation (Transportation LP)")
     st.markdown(
-        """
-        Solves power wheeling and transmission delivery from 2,169 generators to major Texas demand centers
+        f"""
+        Solves power wheeling and transmission delivery from {len(eligible):,} generators to major Texas demand centers
         (Houston, DFW, San Antonio, Austin, El Paso, Corpus Christi, Lubbock) based on **Great-Circle Haversine distances**.
         """
     )
@@ -622,12 +671,51 @@ with tab5:
     plt.close(fig_f)
 
     st.markdown("---")
+    st.markdown("#### 🧾 Live model comparison (models solved in this session)")
+    _r1 = st.session_state.get("m1_result")
+    _r2 = st.session_state.get("m2_result")
+    _r3 = st.session_state.get("m3_result")
+    _cmp = []
+    if _r1 and _r1.get("status") == "Optimal":
+        _cmp.append({
+            "Model": "1 · Economic dispatch (LP)",
+            "Total cost ($B)": f"{_r1['total_cost']/1e9:.2f}",
+            "Emissions (Mt CO2)": f"{_r1['total_emissions_tonnes']/1e6:.2f}",
+            "Renewable share": f"{_r1['renewable_share']:.1%}",
+            "Key result": f"Carbon price ${_r1['implicit_carbon_price']:.2f}/t; "
+                          f"marginal cost ${_r1['system_marginal_cost']:.2f}/MWh",
+        })
+    if _r2 and _r2.get("status") == "Optimal":
+        _ff = _r2["fuel_flow"]
+        _ren2 = float(_ff.loc[_ff["Energy Source 1"].isin(RENEWABLE_CODES), "share"].sum())
+        _cmp.append({
+            "Model": "2 · Spatial transmission (transportation LP)",
+            "Total cost ($B)": f"{_r2['total_delivered_cost']/1e9:.2f} (incl. wheeling)",
+            "Emissions (Mt CO2)": "within Model 1 cap",
+            "Renewable share": f"{_ren2:.1%}",
+            "Key result": f"Avg wheeling distance {_r2['weighted_avg_distance_km']:.1f} km",
+        })
+    if _r3 and _r3.get("status") == "Optimal":
+        _met = sum([_r3["cost_achieved"], _r3["emissions_achieved"], _r3["renewable_achieved"]])
+        _cmp.append({
+            "Model": "3 · Goal programming",
+            "Total cost ($B)": f"{_r3['actual_cost']/1e9:.2f}",
+            "Emissions (Mt CO2)": f"{_r3['actual_emissions']/1e6:.2f}",
+            "Renewable share": f"{_r3['actual_renewable_share']:.1%}",
+            "Key result": f"{_met}/3 goals met; weighted penalty {_r3['penalty_objective']:.4f}",
+        })
+    if _cmp:
+        st.dataframe(pd.DataFrame(_cmp), use_container_width=True, hide_index=True)
+    else:
+        st.info("Solve one or more models in tabs 2-4 and they will be compared here side by side.")
+
+    st.markdown("---")
     st.subheader("📥 Export Data Artifacts")
     
     e_c1, e_c2, e_c3 = st.columns(3)
     with e_c1:
         st.download_button(
-            "📥 Download Full Fleet CSV (2,169 Units)",
+            f"📥 Download Full Fleet CSV ({len(df):,} Units)",
             data=df.to_csv(index=False),
             file_name="texas_power_fleet_master.csv",
             mime="text/csv",

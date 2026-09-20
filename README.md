@@ -139,7 +139,7 @@ pip install pandas numpy matplotlib openpyxl pulp streamlit scipy
 ```bash
 streamlit run app.py
 ```
-*Opens the web dashboard locally at `http://localhost:8501`.*
+*Opens the web dashboard locally at `http://localhost:8501`. (`streamlit run frontend/app.py` is equivalent.)*
 
 ### 3. Run All Batch Models & Save Results
 ```bash
@@ -151,4 +151,36 @@ python run_experiments.py
 ```bash
 python test_models.py
 ```
-*Validates data integrity and solver convergence across all 3 models in <6 seconds.*
+*8 tests (~20 s): data integrity, all 3 solvers, analytics, the CSV-upload standardiser and the statistics helpers.*
+
+---
+
+## 🖥️ Using the Dashboard
+
+| Step | Where | What you do |
+| :--- | :--- | :--- |
+| **Load data** | Sidebar → *Dataset Source* | Use the built-in Texas fleet, or upload your own generator CSV. A template can be downloaded from the sidebar. |
+| **Generate statistics** | Tab 1 | Tick the analyses you want (fuel summary, descriptive statistics, data-quality report, five charts) and press **Generate statistics**. |
+| **Optimisation 1** | Tab 2 | Set demand, emission cap (% of uncapped baseline) and renewable floor, then **Solve**. Returns cost, emissions, carbon price, system marginal cost and cost-coefficient ranging. |
+| **Optimisation 2** | Tab 3 | Set the wheeling rate and mode, then **Solve** (uses Model 1's demand, renewable floor and emission cap, so run Model 1 first). Returns deliveries, corridors and locational marginal prices. |
+| **Optimisation 3** | Tab 4 | Set aspiration targets and priority weights, then **Solve** the goal program. |
+| **Compare / export** | Tab 5 | Emission-cap frontier, side-by-side comparison of the models solved this session, CSV downloads. |
+
+Uploading a different dataset clears all previously solved results.
+
+### Input data format (CSV upload)
+
+Either the full processed schema (`Datasets/processed_tx_fleet.csv`) **or** this simple schema:
+
+| Column | Meaning |
+| :--- | :--- |
+| `Plant Code`, `Generator ID` | Identifiers |
+| `Nameplate Capacity (MW)` | Rated capacity |
+| `Energy Source 1` | EIA fuel code (`NG`, `SUB`, `LIG`, `NUC`, `WND`, `SUN`, `WAT`, ...) |
+| `Latitude`, `Longitude` | Plant location (used by Model 2) |
+| `cost_per_mwh` | Variable cost, $/MWh (blank = unpriced, excluded from optimisation) |
+| `emission_rate_t_per_mwh` | t CO2 per MWh (blank = 0) |
+| `capacity_factor` | 0-1 (values outside are clipped) |
+
+Derived automatically when absent: `cost_per_mwh_filled`, `cost_source`, `capacity_factor_clipped`, `is_renewable`, `max_energy_mwh`, `Prime Mover`.
+Demand, emission cap and renewable floor are chosen in the UI; the demand default is Texas 2024 retail sales (505.4 TWh), so an uploaded fleet that cannot supply the chosen demand returns a clear *Infeasible* message.

@@ -173,12 +173,14 @@ section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzoneInstruction
     color: #94A3B8 !important;
 }
 
+section[data-testid="stSidebar"] div[data-testid="stDownloadButton"] button,
 section[data-testid="stSidebar"] div[data-testid="stButton"] button {
     background: rgba(255, 255, 255, 0.06);
     color: #E2E8F0;
     border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
+section[data-testid="stSidebar"] div[data-testid="stDownloadButton"] button:hover,
 section[data-testid="stSidebar"] div[data-testid="stButton"] button:hover {
     background: rgba(255, 255, 255, 0.12);
     border-color: rgba(255, 255, 255, 0.24);

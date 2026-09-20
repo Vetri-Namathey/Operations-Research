@@ -34,8 +34,11 @@ from backend.model3_goal_programming import (
 )
 from backend.analytics import (
     get_fleet_kpis,
-    save_all_analytical_charts
+    save_all_analytical_charts,
+    fleet_summary_by_fuel,
+    data_quality_report
 )
+from backend.data_loader import standardize_fleet_frame
 
 
 class TestOperationsResearchSuite(unittest.TestCase):
@@ -128,6 +131,48 @@ class TestOperationsResearchSuite(unittest.TestCase):
             chart_path = os.path.join(out_dir, chart)
             self.assertTrue(os.path.exists(chart_path), f"Chart {chart} should exist at {chart_path}")
         print(f"[PASS] Analytics & Profiling: Generated and verified all 5 publication charts")
+
+
+    def test_06_simple_schema_upload_round_trip(self):
+        """A simple-schema CSV (derived columns removed) must standardise back to an equivalent fleet."""
+        simple = self.df[["Plant Code", "Generator ID", "Nameplate Capacity (MW)", "Energy Source 1",
+                          "Latitude", "Longitude", "cost_per_mwh_filled", "emission_rate_t_per_mwh",
+                          "capacity_factor_clipped"]].rename(columns={
+            "cost_per_mwh_filled": "cost_per_mwh",
+            "capacity_factor_clipped": "capacity_factor",
+        })
+        rebuilt = standardize_fleet_frame(simple)
+        elig2 = get_optimization_set(rebuilt)
+        self.assertEqual(len(elig2), len(self.eligible), "Same units must be eligible after round trip")
+        self.assertAlmostEqual(elig2["max_energy_mwh"].sum(), self.eligible["max_energy_mwh"].sum(), places=3)
+        res = solve_model1(df=elig2, demand_mwh=DEMAND_D_MWH, emission_cap_fraction=0.90, rho_floor=0.20)
+        ref = solve_model1(df=self.eligible, demand_mwh=DEMAND_D_MWH, emission_cap_fraction=0.90, rho_floor=0.20)
+        self.assertEqual(res["status"], "Optimal")
+        self.assertAlmostEqual(res["total_cost"] / ref["total_cost"], 1.0, places=6,
+                               msg="Uploaded copy of the fleet must give the same optimum")
+        print(f"[PASS] Upload round trip: {len(elig2):,} eligible units, cost matches reference")
+
+    def test_07_upload_validation(self):
+        """Bad uploads must fail with a clear message instead of crashing later."""
+        with self.assertRaises(ValueError) as ctx:
+            standardize_fleet_frame(self.df[["Plant Code", "Generator ID"]])
+        self.assertIn("Nameplate Capacity (MW)", str(ctx.exception))
+        no_cost = self.df[["Plant Code", "Generator ID", "Nameplate Capacity (MW)", "Energy Source 1",
+                           "Latitude", "Longitude", "emission_rate_t_per_mwh", "capacity_factor_clipped"]]
+        with self.assertRaises(ValueError) as ctx2:
+            standardize_fleet_frame(no_cost)
+        self.assertIn("cost_per_mwh", str(ctx2.exception))
+        print("[PASS] Upload validation: missing columns are reported by name")
+
+    def test_08_statistics_helpers(self):
+        """On-demand statistics tables."""
+        summary = fleet_summary_by_fuel(self.df)
+        self.assertAlmostEqual(summary["Capacity share (%)"].sum(), 100.0, delta=0.5)
+        self.assertEqual(int(summary["Units"].sum()), len(self.df))
+        quality = data_quality_report(self.df)
+        unpriced_row = quality[quality["Column"].str.contains("unpriced")].iloc[0]
+        self.assertEqual(int(unpriced_row["Missing"]), int((self.df["cost_source"] == "unpriced").sum()))
+        print(f"[PASS] Statistics helpers: {len(summary)} fuel types summarised")
 
 
 if __name__ == "__main__":

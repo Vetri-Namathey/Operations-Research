@@ -10,16 +10,17 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 
-def render_header():
-    """Renders the executive dashboard header banner."""
+def render_header(n_units: int = 0, total_mw: float = 0.0):
+    """Renders the executive dashboard header banner (fleet size comes from the loaded data)."""
+    fleet_txt = f"{n_units:,} generators ({total_mw / 1000:,.1f} GW)" if n_units else "the Texas generating fleet"
     st.markdown(
-        """
+        f"""
         <div class="main-header">
             <h1>⚡ Texas Electric Power Dispatch & Spatial Transmission Allocation</h1>
             <p>
-                Integrated Operations Research Framework applying <strong>Linear Programming (LP)</strong>, 
-                <strong>Transportation Modeling</strong>, and <strong>Multi-Objective Goal Programming</strong> 
-                across 2,169 generators (178.5 GW) using empirical U.S. EIA Form 860/923 and EPA eGRID datasets.
+                Integrated Operations Research Framework applying <strong>Linear Programming (LP)</strong>,
+                <strong>Transportation Modeling</strong>, and <strong>Multi-Objective Goal Programming</strong>
+                across {fleet_txt} using empirical U.S. EIA Form 860/923 and EPA eGRID datasets.
             </p>
             <div class="team-badge">
                 🎓 23MNG336 Operations Research · Group 13 (Batch AIE-C)

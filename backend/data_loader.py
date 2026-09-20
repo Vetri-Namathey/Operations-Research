@@ -235,6 +235,77 @@ def get_optimization_set(df: pd.DataFrame = None) -> pd.DataFrame:
     return eligible
 
 
+UPLOAD_CORE_COLUMNS = [
+    "Plant Code", "Generator ID", "Nameplate Capacity (MW)", "Energy Source 1",
+    "Latitude", "Longitude",
+]
+
+
+def standardize_fleet_frame(raw_df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Turns a user-supplied generator table into the frame the optimisation models expect.
+
+    Accepts either the full processed schema (Datasets/processed_tx_fleet.csv) or a
+    simple schema. Required in the simple schema:
+        Plant Code, Generator ID, Nameplate Capacity (MW), Energy Source 1,
+        Latitude, Longitude,
+        cost_per_mwh          (or cost_per_mwh_filled)            $/MWh
+        emission_rate_t_per_mwh (or PLCO2RTA in lb/MWh)           t CO2/MWh
+        capacity_factor       (or capacity_factor_clipped)        0-1
+    Any of these that are missing are derived: cost_per_mwh_filled, cost_source,
+    capacity_factor_clipped, is_renewable, max_energy_mwh, Prime Mover.
+    A blank emission rate is treated as 0 (non-combustion plant), as in the pipeline.
+    """
+    df = raw_df.copy()
+    df.columns = [str(c).strip() for c in df.columns]
+
+    missing = [c for c in UPLOAD_CORE_COLUMNS if c not in df.columns]
+    if "cost_per_mwh_filled" not in df.columns and "cost_per_mwh" not in df.columns:
+        missing.append("cost_per_mwh (or cost_per_mwh_filled)")
+    if "emission_rate_t_per_mwh" not in df.columns and "PLCO2RTA" not in df.columns:
+        missing.append("emission_rate_t_per_mwh (or PLCO2RTA)")
+    if "capacity_factor_clipped" not in df.columns and "capacity_factor" not in df.columns:
+        missing.append("capacity_factor (or capacity_factor_clipped)")
+    if missing:
+        raise ValueError("missing required column(s): " + ", ".join(missing))
+
+    for col in ["Plant Code", "Nameplate Capacity (MW)", "Latitude", "Longitude"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df["Generator ID"] = df["Generator ID"].astype(str)
+    df["Energy Source 1"] = upper_str(df["Energy Source 1"])
+
+    if "cost_per_mwh_filled" not in df.columns:
+        df["cost_per_mwh_filled"] = df["cost_per_mwh"]
+    df["cost_per_mwh_filled"] = pd.to_numeric(df["cost_per_mwh_filled"], errors="coerce")
+
+    if "emission_rate_t_per_mwh" not in df.columns:
+        df["emission_rate_t_per_mwh"] = pd.to_numeric(df["PLCO2RTA"], errors="coerce") / LB_PER_TONNE
+    df["emission_rate_t_per_mwh"] = pd.to_numeric(df["emission_rate_t_per_mwh"], errors="coerce").fillna(0.0)
+
+    if "capacity_factor_clipped" not in df.columns:
+        df["capacity_factor_clipped"] = pd.to_numeric(df["capacity_factor"], errors="coerce").clip(0.0, 1.0)
+    df["capacity_factor_clipped"] = pd.to_numeric(df["capacity_factor_clipped"], errors="coerce")
+
+    if "cost_source" not in df.columns:
+        df["cost_source"] = np.where(df["cost_per_mwh_filled"].notna(), "uploaded", "unpriced")
+    if "Prime Mover" not in df.columns:
+        df["Prime Mover"] = "NA"
+    if "is_renewable" in df.columns:
+        df["is_renewable"] = df["is_renewable"].astype(str).str.strip().str.lower().isin(["true", "1", "yes"])
+    else:
+        df["is_renewable"] = df["Energy Source 1"].isin(RENEWABLE_CODES)
+    if "max_energy_mwh" not in df.columns:
+        df["max_energy_mwh"] = (
+            df["Nameplate Capacity (MW)"] * df["capacity_factor_clipped"].fillna(0.0) * HOURS_PER_YEAR
+        )
+    df["max_energy_mwh"] = pd.to_numeric(df["max_energy_mwh"], errors="coerce")
+
+    df = df[df["Nameplate Capacity (MW)"].notna()].reset_index(drop=True)
+    if df.empty:
+        raise ValueError("no rows with a numeric 'Nameplate Capacity (MW)'")
+    return df
+
+
 if __name__ == "__main__":
     df = load_tx_fleet(force_reload=True)
     eligible = get_optimization_set(df)

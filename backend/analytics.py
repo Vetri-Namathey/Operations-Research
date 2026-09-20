@@ -97,6 +97,47 @@ def get_fleet_kpis(df: Optional[pd.DataFrame] = None) -> Dict[str, Any]:
     }
 
 
+def fleet_summary_by_fuel(df: pd.DataFrame) -> pd.DataFrame:
+    """Per-fuel summary: units, capacity, capacity share, capacity-weighted cost / emission rate."""
+    total_mw = float(df["Nameplate Capacity (MW)"].sum()) or 1.0
+    rows = []
+    for fuel, g in df.groupby("Energy Source 1"):
+        mw = float(g["Nameplate Capacity (MW)"].sum())
+        priced = g[g["cost_per_mwh_filled"].notna()]
+        w_cost = (float((priced["cost_per_mwh_filled"] * priced["Nameplate Capacity (MW)"]).sum()
+                        / priced["Nameplate Capacity (MW)"].sum())
+                  if priced["Nameplate Capacity (MW)"].sum() > 0 else float("nan"))
+        w_em = (float((g["emission_rate_t_per_mwh"] * g["Nameplate Capacity (MW)"]).sum() / mw)
+                if mw > 0 else float("nan"))
+        rows.append({
+            "Fuel": fuel,
+            "Units": len(g),
+            "Capacity (MW)": round(mw, 1),
+            "Capacity share (%)": round(100.0 * mw / total_mw, 2),
+            "Avg unit size (MW)": round(mw / len(g), 1),
+            "Cost ($/MWh, MW-weighted)": round(w_cost, 2),
+            "Emission (t/MWh, MW-weighted)": round(w_em, 4),
+            "Avg capacity factor": round(float(g["capacity_factor_clipped"].mean()), 3),
+        })
+    return pd.DataFrame(rows).sort_values("Capacity (MW)", ascending=False).reset_index(drop=True)
+
+
+def data_quality_report(df: pd.DataFrame) -> pd.DataFrame:
+    """Missing-value and eligibility report for the columns the optimisation models rely on."""
+    cols = ["Nameplate Capacity (MW)", "Energy Source 1", "Latitude", "Longitude",
+            "cost_per_mwh_filled", "emission_rate_t_per_mwh", "capacity_factor_clipped", "max_energy_mwh"]
+    rows = []
+    for c in cols:
+        if c in df.columns:
+            n_missing = int(df[c].isna().sum())
+            rows.append({"Column": c, "Missing": n_missing,
+                         "Missing (%)": round(100.0 * n_missing / max(len(df), 1), 2)})
+    unpriced = int((df["cost_source"] == "unpriced").sum())
+    rows.append({"Column": "cost_source == 'unpriced' (excluded from optimisation)",
+                 "Missing": unpriced, "Missing (%)": round(100.0 * unpriced / max(len(df), 1), 2)})
+    return pd.DataFrame(rows)
+
+
 def plot_installed_capacity_by_source(df: Optional[pd.DataFrame] = None) -> plt.Figure:
     """Generates horizontal bar chart of installed capacity by fuel source."""
     if df is None:
