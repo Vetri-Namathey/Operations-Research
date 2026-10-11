@@ -85,6 +85,18 @@ def solve_model3_goal_programming(
     e = df["emission_rate_t_per_mwh"].to_dict()
     cap_limit = df["max_energy_mwh"].to_dict()
     
+    total_capacity = float(sum(cap_limit.values()))
+    if demand_mwh > total_capacity:
+        return {
+            "status": "Infeasible",
+            "message": (
+                f"Demand ({demand_mwh/1e6:,.1f} TWh) exceeds the fleet's deliverable energy "
+                f"({total_capacity/1e6:,.1f} TWh), so no goal compromise exists."
+            ),
+            "total_capacity_mwh": total_capacity,
+            "demand_mwh": demand_mwh,
+        }
+
     # -------------------------------------------------------------
     # 1. Baseline Reference Calculation (if targets are relative)
     # -------------------------------------------------------------
@@ -98,8 +110,20 @@ def solve_model3_goal_programming(
     ref_prob.solve(pulp.PULP_CBC_CMD(msg=False))
     
     baseline_cost = pulp.value(ref_prob.objective)
-    baseline_emissions = sum(e[i] * rx[i].value() for i in I)
-    baseline_renewable_mwh = sum(rx[i].value() for i in R)
+
+    # Least-cost dispatch is not unique: break ties by the lowest emissions so the
+    # baseline (and every relative target derived from it) is well defined.
+    tie_prob = pulp.LpProblem("Ref_TieBreak", pulp.LpMinimize)
+    tx = {i: pulp.LpVariable(f"tx_{i}", lowBound=0) for i in I}
+    tie_prob += pulp.lpSum(e[i] * tx[i] for i in I)
+    tie_prob += pulp.lpSum(c[i] * tx[i] for i in I) <= baseline_cost * (1 + 1e-8)
+    tie_prob += pulp.lpSum(tx[i] for i in I) >= demand_mwh
+    for i in I:
+        tie_prob += tx[i] <= cap_limit[i]
+    tie_prob.solve(pulp.PULP_CBC_CMD(msg=False))
+    ref_vals = tx if pulp.LpStatus[tie_prob.status] == "Optimal" else rx
+    baseline_emissions = sum(e[i] * ref_vals[i].value() for i in I)
+    baseline_renewable_mwh = sum(ref_vals[i].value() for i in R)
     
     # Set default aspiration targets if not explicitly given
     if target_cost_usd is None:
@@ -133,32 +157,34 @@ def solve_model3_goal_programming(
     # -------------------------------------------------------------
     gp_prob = pulp.LpProblem("Model3_GoalProgramming", pulp.LpMinimize)
     
-    # Decision variables
+    # Decision variables. Generation is modelled in units of S MWh and each goal
+    # row is divided by its target, so deviation variables are fractions of the
+    # target. This keeps every coefficient O(1e-3..1e3); with raw MWh/$ units CBC
+    # returned sub-optimal points (penalty off by up to ~1e-3).
+    S = 1e6
     x = {i: pulp.LpVariable(f"x_{i}", lowBound=0) for i in I}
-    d1_pos = pulp.LpVariable("d1_pos", lowBound=0)  # Cost overachievement
+    d1_pos = pulp.LpVariable("d1_pos", lowBound=0)  # Cost overachievement (fraction of T_C)
     d1_neg = pulp.LpVariable("d1_neg", lowBound=0)  # Cost underachievement
-    d2_pos = pulp.LpVariable("d2_pos", lowBound=0)  # Emissions overachievement
+    d2_pos = pulp.LpVariable("d2_pos", lowBound=0)  # Emissions overachievement (fraction of T_E)
     d2_neg = pulp.LpVariable("d2_neg", lowBound=0)  # Emissions underachievement
-    d3_pos = pulp.LpVariable("d3_pos", lowBound=0)  # Renewable overachievement
+    d3_pos = pulp.LpVariable("d3_pos", lowBound=0)  # Renewable overachievement (fraction of T_R)
     d3_neg = pulp.LpVariable("d3_neg", lowBound=0)  # Renewable underachievement
     
     # Objective: Minimize weighted normalized unwanted deviations
-    # Want to minimize: Cost overshooting (d1_pos), Emissions overshooting (d2_pos), Renewable undershooting (d3_neg)
-    gp_prob += (
-        w1 * (d1_pos / T_C_norm) +
-        w2 * (d2_pos / T_E_norm) +
-        w3 * (d3_neg / T_R_norm)
-    ), "Goal_Penalty_Objective"
+    # (cost overshoot d1+, emissions overshoot d2+, renewable shortfall d3-)
+    gp_prob += (w1 * d1_pos + w2 * d2_pos + w3 * d3_neg), "Goal_Penalty_Objective"
     
     # Hard System Constraints
-    gp_prob += pulp.lpSum(x[i] for i in I) >= demand_mwh, "System_Demand"
+    # Supply equals demand exactly: surplus generation is not a physical option and would
+    # let zero-weight goals be "met" by dumping free output.
+    gp_prob += pulp.lpSum(x[i] for i in I) == demand_mwh / S, "System_Demand"
     for i in I:
-        gp_prob += x[i] <= cap_limit[i], f"System_Capacity_{i}"
+        gp_prob += x[i] <= cap_limit[i] / S, f"System_Capacity_{i}"
         
-    # Goal Constraints
-    gp_prob += (pulp.lpSum(c[i] * x[i] for i in I) - d1_pos + d1_neg == T_C), "Cost_Goal"
-    gp_prob += (pulp.lpSum(e[i] * x[i] for i in I) - d2_pos + d2_neg == T_E), "Emissions_Goal"
-    gp_prob += (pulp.lpSum(x[i] for i in R) - d3_pos + d3_neg == T_R), "Renewable_Goal"
+    # Goal Constraints (rows divided by T_norm; d variables are fractions of target)
+    gp_prob += (pulp.lpSum(c[i] * S / T_C_norm * x[i] for i in I) - d1_pos + d1_neg == T_C / T_C_norm), "Cost_Goal"
+    gp_prob += (pulp.lpSum(e[i] * S / T_E_norm * x[i] for i in I) - d2_pos + d2_neg == T_E / T_E_norm), "Emissions_Goal"
+    gp_prob += (pulp.lpSum(S / T_R_norm * x[i] for i in R) - d3_pos + d3_neg == T_R / T_R_norm), "Renewable_Goal"
     
     # Solve
     gp_prob.solve(pulp.PULP_CBC_CMD(msg=False))
@@ -169,11 +195,25 @@ def solve_model3_goal_programming(
             "status": "Infeasible",
             "message": f"Goal Programming model returned {status_str}."
         }
+
+    # Second stage: many dispatches can share the optimal penalty. Hold the penalty at
+    # its optimum (within solver tolerance) and pick the cheapest of them, so the
+    # reported dispatch is unique. If this stage cannot be solved, keep stage 1.
+    penalty_star = float(pulp.value(gp_prob.objective))
+    stage1_vals = {v.name: v.varValue for v in gp_prob.variables()}
+    gp_prob.constraints["Penalty_Lock"] = (
+        (w1 * d1_pos + w2 * d2_pos + w3 * d3_neg) <= penalty_star * (1 + 1e-7) + 2e-8
+    )
+    gp_prob.setObjective(pulp.lpSum(c[i] * S / T_C_norm * x[i] for i in I))
+    gp_prob.solve(pulp.PULP_CBC_CMD(msg=False))
+    if pulp.LpStatus[gp_prob.status] != "Optimal":
+        for v in gp_prob.variables():
+            v.varValue = stage1_vals.get(v.name)
         
     # -------------------------------------------------------------
     # 3. Extract Metrics & Solution
     # -------------------------------------------------------------
-    dispatch_vals = np.array([x[i].value() for i in I])
+    dispatch_vals = np.array([x[i].value() for i in I]) * S
     total_gen = float(dispatch_vals.sum())
     
     actual_cost = float(sum(c[i] * dispatch_vals[idx] for idx, i in enumerate(I)))
@@ -181,21 +221,23 @@ def solve_model3_goal_programming(
     actual_renewable_mwh = float(sum(dispatch_vals[idx] for idx, i in enumerate(I) if i in R))
     actual_renewable_share = actual_renewable_mwh / total_gen if total_gen > 0 else 0.0
     
-    val_d1_pos = float(d1_pos.value())
-    val_d1_neg = float(d1_neg.value())
-    val_d2_pos = float(d2_pos.value())
-    val_d2_neg = float(d2_neg.value())
-    val_d3_pos = float(d3_pos.value())
-    val_d3_neg = float(d3_neg.value())
+    val_d1_pos = float(d1_pos.value()) * T_C_norm
+    val_d1_neg = float(d1_neg.value()) * T_C_norm
+    val_d2_pos = float(d2_pos.value()) * T_E_norm
+    val_d2_neg = float(d2_neg.value()) * T_E_norm
+    val_d3_pos = float(d3_pos.value()) * T_R_norm
+    val_d3_neg = float(d3_neg.value()) * T_R_norm
     
     # Goal achievement metrics
-    cost_deviation_pct = ((actual_cost - T_C) / T_C) * 100
-    emissions_deviation_pct = ((actual_emissions - T_E) / T_E) * 100
-    renewable_deviation_pct = ((actual_renewable_mwh - T_R) / T_R) * 100
+    cost_deviation_pct = ((actual_cost - T_C) / T_C_norm) * 100
+    emissions_deviation_pct = ((actual_emissions - T_E) / T_E_norm) * 100
+    renewable_deviation_pct = ((actual_renewable_mwh - T_R) / T_R_norm) * 100
     
-    cost_achieved = actual_cost <= T_C
-    emissions_achieved = actual_emissions <= T_E
-    renewable_achieved = actual_renewable_mwh >= T_R
+    # relative tolerance so solver round-off (~1e-8) is not reported as a violation
+    TOL = 1e-6
+    cost_achieved = actual_cost <= T_C * (1 + TOL)
+    emissions_achieved = actual_emissions <= T_E * (1 + TOL)
+    renewable_achieved = actual_renewable_mwh >= T_R * (1 - TOL)
     
     # Build solution DataFrame
     res_df = df.copy()
@@ -252,7 +294,7 @@ def solve_model3_goal_programming(
     
     return {
         "status": "Optimal",
-        "penalty_objective": float(pulp.value(gp_prob.objective)),
+        "penalty_objective": float(w1 * d1_pos.value() + w2 * d2_pos.value() + w3 * d3_neg.value()),
         "baseline_cost": baseline_cost,
         "baseline_emissions": baseline_emissions,
         "baseline_renewable_mwh": baseline_renewable_mwh,

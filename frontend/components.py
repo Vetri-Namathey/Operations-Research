@@ -112,7 +112,7 @@ def plot_fuel_mix_donut(fuel_mix_df: pd.DataFrame) -> plt.Figure:
     
     for t in texts:
         t.set_fontsize(9)
-        t.set_fontweight("600")
+        t.set_fontweight("bold")
         t.set_color("#1E293B")
     for at in autotexts:
         at.set_fontsize(8.5)

@@ -81,14 +81,14 @@ flowchart TD
 
 | Policy Regime | Total System Cost | Cost Impact | Fleet Emissions | Emission Cut | Renewable Penetration | Implicit Carbon Price | System Marginal Cost |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **1. Uncapped Least-Cost Baseline** | **$5.70 Billion** | Baseline | **157.62 Mt $\text{CO}_2$** | 0.0% | 32.25% | $0.00 / t $\text{CO}_2$ | $25.11 / MWh |
-| **2. Moderate Cap (90% Ceiling)** | **$5.92 Billion** | +$218.9 M (+3.8%) | **141.86 Mt $\text{CO}_2$** | -10.0% | 32.25% | **$17.78 / t $\text{CO}_2$** | **$43.15 / MWh** |
-| **3. Aggressive Cap (80% Ceiling)** | **$6.26 Billion** | +$561.4 M (+9.8%) | **126.10 Mt $\text{CO}_2$** | -20.0% | 32.25% | **$38.45 / t $\text{CO}_2$** | **$68.90 / MWh** |
-| **4. Spatial Transmission Co-Optimization** | **$6.71 Billion** | +$991.8 M (Wheeling) | 141.86 Mt $\text{CO}_2$ | -10.0% | 32.25% | — | Avg distance: **163.5 km** |
-| **5. Multi-Objective Goal Compromise** | **$5.74 Billion** | +$37.0 M (+0.6%) | **157.37 Mt $\text{CO}_2$** | -0.2% | **32.25%** | Penalty: **0.1042** | Closest feasible trade-off |
+| **1. Uncapped Least-Cost Baseline** | **$5.70 Billion** | Baseline | **157.27 Mt $\text{CO}_2$** | 0.0% | 32.25% | $0.00 / t $\text{CO}_2$ | ≈ $25–32 / MWh (degenerate LP) |
+| **2. Moderate Cap (90% Ceiling)** | **$5.92 Billion** | +$224.6 M (+3.9%) | **141.54 Mt $\text{CO}_2$** | -10.0% | 32.25% | **$17.78 / t $\text{CO}_2$** | **$43.15 / MWh** |
+| **3. Aggressive Cap (80% Ceiling)** | **$6.41 Billion** | +$708.7 M (+12.4%) | **125.81 Mt $\text{CO}_2$** | -20.0% | 32.25% | **$286.13 / t $\text{CO}_2$** | **$314.18 / MWh** |
+| **4. Spatial Transmission Co-Optimization** | **$6.71 Billion** | +$991.8 M (Wheeling) | 141.54 Mt $\text{CO}_2$ | -10.0% | 32.25% | — | Avg distance: **163.5 km** |
+| **5. Multi-Objective Goal Compromise** | **$6.08 Billion** | +$383.8 M (+6.7%) | **133.68 Mt $\text{CO}_2$** | -15.0% | **32.25%** | Penalty: **0.0673** | Emission goal met, cost goal missed, 35% renewable goal unreachable (fleet max 32.25%) |
 
 ### Strategic Insights
-- **Carbon Abatement Cost Curve**: Achieving a 10% emission reduction requires an implicit carbon price of **$17.78 / t CO₂**, which steepens to **$38.45 / t CO₂** at a 20% cap as inefficient peaking units are pushed offline.
+- **Carbon Abatement Cost Curve**: Achieving a 10% emission reduction requires an implicit carbon price of **$17.78 / t CO₂**, which steepens to **$286.13 / t CO₂** at a 20% cap, which is almost the fleet's feasibility limit (about 125.8 Mt), as inefficient peaking units are pushed offline.
 - **Renewable Baseline Floor**: Existing Texas wind and solar assets supply **32.25%** of statewide demand at near-zero variable cost, naturally exceeding the 20% renewable floor.
 - **Locational Marginal Price (LMP) Dispersion**: Transmission distance adds an average **163.5 km** wheeling penalty, creating distinct regional power costs between West Texas renewable clusters and coastal consumption hubs.
 

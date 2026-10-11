@@ -218,10 +218,10 @@ def solve_model2_transmission(
         
     # 2. Demand constraints for each city
     demand_cons = {}
-    for city in cities:
+    for j_idx, city in enumerate(cities):
         c_req = D_j[city]
         demand_cons[city] = pulp.lpSum(x[(i, city)] for i in I) >= c_req
-        prob += demand_cons[city], f"Demand_{city}"
+        prob += demand_cons[city], f"Demand_{j_idx}"
         
     # 3. Optional Emission Cap
     if emission_cap_tonnes is not None:
@@ -285,7 +285,7 @@ def solve_model2_transmission(
         city_trans_cost = float(sum(tau_wheeling_rate * D_matrix[i, j_idx] * flow_matrix[i, j_idx] for i in I))
         
         # Locational Marginal Price (LMP) = dual of city demand constraint
-        lmp = float(prob.constraints[f"Demand_{city}"].pi) if f"Demand_{city}" in prob.constraints else 0.0
+        lmp = float(prob.constraints[f"Demand_{j_idx}"].pi or 0.0)
         
         # Renewables delivered to this city
         renew_flow = float(sum(flow_matrix[i, j_idx] for i in R))
@@ -335,7 +335,11 @@ def solve_model2_transmission(
                     "Flow (MWh)": f,
                     "Transmission Cost ($)": tau_wheeling_rate * D_matrix[i, j_idx] * f
                 })
-    corridors_df = pd.DataFrame(corridors).sort_values(by="Flow (MWh)", ascending=False)
+    corridors_df = pd.DataFrame(
+        corridors,
+        columns=["Plant Code", "Gen ID", "Fuel", "Plant Lat", "Plant Lon",
+                 "Destination", "Distance (km)", "Flow (MWh)", "Transmission Cost ($)"]
+    ).sort_values(by="Flow (MWh)", ascending=False)
     
     return {
         "status": "Optimal",

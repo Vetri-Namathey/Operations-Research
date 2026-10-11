@@ -28,7 +28,9 @@ from backend.data_loader import (
     get_optimization_set,
     standardize_fleet_frame,
     DEMAND_D_MWH,
-    RENEWABLE_CODES
+    RENEWABLE_CODES,
+    NUCLEAR_PLACEHOLDER_USD_PER_MWH,
+    HOURS_PER_YEAR
 )
 from backend.model1_dispatch import (
     solve_model1,
@@ -212,6 +214,23 @@ with st.sidebar:
     st.info(f"✓ {len(eligible):,} Units in Optimization Set")
     st.info(f"✓ {eligible['max_energy_mwh'].sum()/1e6:,.0f} TWh deliverable energy")
 
+    with st.expander("📐 Modelling assumptions"):
+        _shares = ", ".join(f"{k.split(' /')[0].split(' Metro')[0]} {v['share']:.1%}" for k, v in TEXAS_DEMAND_CENTERS.items())
+        st.markdown(
+            f"""
+**From data (EIA-860/923, eGRID):** unit capacity, heat rates, fuel costs, CO₂ rates, locations.
+
+**Derived:** a unit's maximum annual energy = nameplate MW × its observed 2024 capacity factor × {HOURS_PER_YEAR:,.0f} h, so no unit is dispatched above its 2024 output level.
+
+**Assumed (not in the data):**
+- Statewide demand default {DEMAND_D_MWH/1e6:,.1f} TWh (Texas 2024 retail sales).
+- Nuclear units priced at \\${NUCLEAR_PLACEHOLDER_USD_PER_MWH:.0f}/MWh when no fuel cost is reported.
+- Units with no reported cost use the average of their fuel / prime-mover group.
+- Demand split across centers: {_shares}.
+- Wheeling rate default \\${DEFAULT_WHEELING_RATE_USD_PER_MWH_KM:.3f}/MWh/km (adjustable).
+"""
+        )
+
     if st.button("🔄 Clear Cache & Reload Data", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
@@ -316,7 +335,7 @@ with tab2:
     st.markdown(
         """
         Solves least-cost generation dispatch subject to statewide demand, individual generator nameplate capacities and capacity factors,
-        a renewable portfolio quota ($\rho$), and a carbon emission ceiling ($E$).
+        a renewable portfolio quota ($\\rho$), and a carbon emission ceiling ($E$).
         """
     )
     
@@ -329,10 +348,13 @@ with tab2:
         m1_demand_gwh = st.slider(
             "Statewide Demand (GWh / year)",
             min_value=300_000,
-            max_value=600_000,
-            value=int(round(DEMAND_D_MWH / 1000.0)),
+            max_value=int(eligible["max_energy_mwh"].sum() // 1000),
+            value=min(int(round(DEMAND_D_MWH / 1000.0)), int(eligible["max_energy_mwh"].sum() // 1000)),
             step=1,
-            help="Annual electricity demand (GWh). Default = Texas 2024 retail sales (EIA), 505.431 TWh."
+            help=(
+                f"Annual electricity demand (GWh). Default = Texas 2024 retail sales (EIA), {DEMAND_D_MWH/1e6:,.3f} TWh. "
+                f"Upper limit = the fleet's deliverable energy ({eligible['max_energy_mwh'].sum()/1e6:,.1f} TWh)."
+            )
         )
         st.caption(f"= {m1_demand_gwh / 1000:,.3f} TWh per year")
         m1_demand = float(m1_demand_gwh) * 1000.0
@@ -374,10 +396,29 @@ with tab2:
                 rho_floor=m1_rho,
                 compute_ranging=m1_ranging
             )
+        _new_in = dict(demand=m1_demand, cap=m1_cap_pct, rho=m1_rho)
+        # Model 2 is built on Model 1's scenario: drop it if that scenario changed (or failed),
+        # rather than leaving a result computed for different inputs on screen.
+        if st.session_state.get("m2_result") is not None and (
+            st.session_state.get("m1_inputs") != _new_in or m1_res["status"] != "Optimal"
+        ):
+            st.session_state.pop("m2_result", None)
+            st.session_state.pop("m2_inputs", None)
+            st.session_state["m2_cleared_note"] = True
         st.session_state["m1_result"] = m1_res
+        st.session_state["m1_inputs"] = _new_in
 
     with col_res:
         m1_res = st.session_state.get("m1_result")
+        _in1 = st.session_state.get("m1_inputs") or dict(demand=m1_demand, cap=m1_cap_pct, rho=m1_rho)
+        if m1_res is not None and (
+            abs(_in1["demand"] - m1_demand) > 1e-6 or abs(_in1["cap"] - m1_cap_pct) > 1e-9 or abs(_in1["rho"] - m1_rho) > 1e-9
+        ):
+            st.warning(
+                f"Sliders changed since the last solve. Results below are for demand = {_in1['demand']/1e6:,.3f} TWh, "
+                f"cap = {_in1['cap']:.0%} of baseline, renewable floor = {_in1['rho']:.0%}. "
+                "Click **Solve Model 1 Dispatch** to update."
+            )
         if m1_res is None:
             st.info("Set the policy parameters and click **Solve Model 1 Dispatch** to run the optimization.")
         elif m1_res["status"] == "Optimal":
@@ -401,7 +442,7 @@ with tab2:
                 render_kpi_card(
                     "Renewable Penetration",
                     f"{m1_res['renewable_share']:.2%}",
-                    f"Floor target: {m1_rho:.0%}",
+                    f"Floor target: {_in1['rho']:.0%}",
                     "positive"
                 )
             with m_c4:
@@ -451,19 +492,27 @@ with tab2:
             )
             
             # Ranging Table
-            if m1_ranging and m1_res["ranging"]:
+            if m1_res.get("ranging"):
                 st.markdown("---")
                 st.subheader("🎯 Cost Coefficient Ranging (Allowable Perturbations)")
                 st.caption(
                     "Allowable decrease and increase in unit generation cost ($/MWh) before optimal dispatch basis alters."
                 )
                 ranging_df = pd.DataFrame(m1_res["ranging"])
+                # None / -inf / +inf mean "no limit" (cost can move that way without changing the dispatch)
+                def _fmt_limit(v):
+                    if v is None or (isinstance(v, float) and not np.isfinite(v)) or str(v) in ("-inf", "+inf", "inf"):
+                        return "No limit"
+                    return f"{float(v):,.4f}"
+                for _col in ["Allowable Decrease ($/MWh)", "Allowable Increase ($/MWh)", "Lower Bound", "Upper Bound"]:
+                    ranging_df[_col] = ranging_df[_col].map(_fmt_limit)
                 st.dataframe(ranging_df, use_container_width=True)
         else:
             st.error(f"❌ Optimization Infeasible: {m1_res.get('message')}")
-            if "min_feasible_emissions" in m1_res:
+            _minfe = m1_res.get("min_feasible_emissions")
+            if _minfe is not None and np.isfinite(_minfe):
                 st.warning(
-                    f"Minimum feasible emissions achievable by this fleet is {m1_res['min_feasible_emissions']/1e6:,.2f} Mt CO₂. "
+                    f"Minimum feasible emissions achievable by this fleet is {_minfe/1e6:,.2f} Mt CO₂. "
                     f"Selected cap ({m1_res.get('emission_cap', 0)/1e6:,.2f} Mt CO₂) is below physical fleet limits."
                 )
 
@@ -492,25 +541,31 @@ with tab3:
             step=_tau_step,
             format="$%.3f"
         )
-        co_opt = st.radio(
-            "Optimization Mode",
-            options=["Co-Optimized (Generation + Transmission)", "Pure Wheeling Minimization (τ · d_ij)"],
-            index=0
+        st.caption(
+            "Mode: **co-optimized** (generation + transmission cost). "
+            "A pure-wheeling solve is also run as a benchmark for the minimum possible transmission cost."
         )
 
         # Demand and renewable floor are linked to Tab 2's current sliders so both
         # tabs always reflect one consistent scenario. Falls back to Tab 2's own
         # slider defaults if Tab 2's block hasn't set them yet this run.
-        linked_demand = st.session_state.get("m1_demand", float(DEMAND_D_MWH))
-        linked_rho = st.session_state.get("m1_rho", 0.20)
         m1_result = st.session_state.get("m1_result")
         model1_ready = m1_result is not None and m1_result.get("status") == "Optimal"
+        # Use the inputs Model 1 was actually SOLVED with (its emission cap belongs to them),
+        # not whatever the Tab 2 sliders say right now.
+        _in1m = st.session_state.get("m1_inputs") or {}
+        linked_demand = _in1m.get("demand", float(DEMAND_D_MWH))
+        linked_rho = _in1m.get("rho", 0.20)
 
         st.caption(
             f"Linked from Model 1: demand = {linked_demand/1e6:,.1f} TWh, renewable floor = {linked_rho:.0%}"
         )
         if not model1_ready:
             st.warning("Run Model 1 first to set a consistent demand and emission scenario.")
+        elif abs(_in1m.get("demand", linked_demand) - m1_demand) > 1e-6 or abs(_in1m.get("rho", linked_rho) - m1_rho) > 1e-9                 or abs(_in1m.get("cap", m1_cap_pct) - m1_cap_pct) > 1e-9:
+            st.warning("Tab 2 sliders changed since Model 1 was solved; Model 2 uses the last solved Model 1 scenario above. Re-solve Model 1 to change it.")
+        if st.session_state.pop("m2_cleared_note", False):
+            st.info("Model 1 was re-solved with a different scenario, so the previous Model 2 result was cleared. Solve Model 2 again.")
 
         run_m2 = st.button(
             "🚀 Solve Model 2 Transmission",
@@ -521,15 +576,22 @@ with tab3:
 
     if run_m2 and model1_ready:
         with st.spinner("Solving Model 2 (transportation LP across demand centers)..."):
-            m2_res = solve_model2_transmission(
+            _m2_kwargs = dict(
                 df=eligible,
                 total_demand_mwh=linked_demand,
                 tau_wheeling_rate=tau_val,
-                co_optimize=("Co-Optimized" in co_opt),
                 emission_cap_tonnes=m1_result["emission_cap"],
                 rho_floor=linked_rho
             )
+            m2_res = solve_model2_transmission(co_optimize=True, **_m2_kwargs)
+            if m2_res.get("status") == "Optimal":
+                # Benchmark: transmission cost if distance were the only objective
+                _bench = solve_model2_transmission(co_optimize=False, **_m2_kwargs)
+                m2_res["min_wheeling_cost"] = (
+                    _bench["total_transmission_cost"] if _bench.get("status") == "Optimal" else None
+                )
         st.session_state["m2_result"] = m2_res
+        st.session_state["m2_inputs"] = dict(tau=tau_val, m1=dict(_in1m))
 
     with t_c2:
         m2_res = st.session_state.get("m2_result")
@@ -542,10 +604,19 @@ with tab3:
             with k2:
                 render_kpi_card("Generation Cost", f"${m2_res['total_generation_cost']/1e9:.2f} B", "Energy production cost", "neutral")
             with k3:
-                render_kpi_card("Transmission Wheeling", f"${m2_res['total_transmission_cost']/1e6:.1f} M", f"{tau_val*1000:.1f} $/MWh per 1,000 km", "neutral")
+                render_kpi_card("Transmission Wheeling", f"${m2_res['total_transmission_cost']/1e6:.1f} M", f"{m2_res['wheeling_rate_usd_per_mwh_km']*1000:.1f} $/MWh per 1,000 km", "neutral")
             with k4:
                 render_kpi_card("Avg Wheeling Distance", f"{m2_res['weighted_avg_distance_km']:.1f} km", "Fleet-to-demand center", "positive")
                 
+            _minw = m2_res.get("min_wheeling_cost")
+            if _minw is not None:
+                _extra = m2_res["total_transmission_cost"] - _minw
+                st.caption(
+                    f"Benchmark: the shortest-distance dispatch would cost \\${_minw/1e6:,.0f} M in wheeling. "
+                    f"Dispatching by fuel cost adds \\${_extra/1e6:,.0f} M of transmission, "
+                    "the price of using cheaper but more distant plants."
+                )
+
             st.markdown("##### 🏙️ Regional Demand Center Deliveries & Locational Marginal Prices (LMP)")
             city_df = m2_res["city_summary"].copy()
             st.dataframe(
@@ -588,11 +659,16 @@ with tab4:
         w_renew = st.slider("Weight on Renewable Under-target (w₃)", 0.1, 5.0, 1.0, 0.1)
         
         run_m3 = st.button("🚀 Solve Goal Program", type="primary", use_container_width=True)
+        _m3_demand = float((st.session_state.get("m1_inputs") or {}).get("demand", DEMAND_D_MWH))
+        st.caption(
+            f"Linked from Model 1: demand = {_m3_demand/1e6:,.1f} TWh (targets are relative to the least-cost baseline at this demand)."
+        )
 
     if run_m3:
         with st.spinner("Solving Model 3 (weighted goal program)..."):
             m3_res = solve_model3_goal_programming(
                 df=eligible,
+                demand_mwh=_m3_demand,
                 cost_target_pct_of_baseline=g_cost_pct,
                 emissions_target_pct_of_baseline=g_emiss_pct,
                 renewable_target_share=g_renew_pct,
@@ -601,6 +677,7 @@ with tab4:
                 weight_renewable=w_renew
             )
         st.session_state["m3_result"] = m3_res
+        st.session_state["m3_inputs"] = dict(renew=g_renew_pct, demand=_m3_demand)
 
     with g_c2:
         m3_res = st.session_state.get("m3_result")
@@ -626,7 +703,7 @@ with tab4:
                 render_kpi_card(
                     "Renewable Generation",
                     f"{m3_res['actual_renewable_share']:.1%}",
-                    f"Target: {g_renew_pct:.1%} ({'✓ Met' if m3_res['renewable_achieved'] else '⚠️ Under'})",
+                    f"Target: {st.session_state.get('m3_inputs', {}).get('renew', g_renew_pct):.1%} ({'✓ Met' if m3_res['renewable_achieved'] else '⚠️ Under'})",
                     "positive" if m3_res['renewable_achieved'] else "negative"
                 )
                 
@@ -643,11 +720,98 @@ with tab4:
 # ==========================================================================
 with tab5:
     st.subheader("Policy Scenario Frontier & Multi-Model Comparative Synthesis")
-    
-    st.markdown("#### 📈 Cost-Emission Pareto Frontier Sweep")
+
     with st.spinner("Computing sensitivity frontier across emission caps..."):
-        frontier_df = get_cached_frontier(eligible)
-        
+        frontier_df = get_cached_frontier(eligible).copy()
+    # an unconstrained cap yields a dual of -0.0; show it as 0
+    frontier_df["Implicit Carbon Tax ($/t CO2)"] = frontier_df["Implicit Carbon Tax ($/t CO2)"] + 0.0
+
+    # ---- Decision summary: one story across the three models ----------------
+    st.markdown("#### 🧭 Decision Summary: what does decarbonization cost, and where does it land?")
+    _s1 = st.session_state.get("m1_result")
+    _s2 = st.session_state.get("m2_result")
+    _s3 = st.session_state.get("m3_result")
+    _ok1 = _s1 is not None and _s1.get("status") == "Optimal"
+    _ok2 = _s2 is not None and _s2.get("status") == "Optimal"
+    _ok3 = _s3 is not None and _s3.get("status") == "Optimal"
+
+    if not _ok1:
+        st.info("Solve **Model 1** (Economic Dispatch) to see the headline result: cost and carbon impact of the chosen emission cap against the unconstrained baseline.")
+    else:
+        _inc = _s1["cost_increase_pct"]
+        _red = _s1["emission_reduction_pct"]
+        h1, h2, h3, h4 = st.columns(4)
+        with h1:
+            render_kpi_card("Cost of Policy", f"{_inc:+.2%}", f"${_s1['total_cost']/1e9:.2f} B vs ${_s1['baseline_cost']/1e9:.2f} B baseline", "negative" if _inc > 0 else "neutral")
+        with h2:
+            render_kpi_card("Emissions Avoided", f"{_red:.1%}", f"{_s1['total_emissions_tonnes']/1e6:.1f} Mt vs {_s1['baseline_emissions']/1e6:.1f} Mt", "positive")
+        with h3:
+            render_kpi_card("Implicit Carbon Price", f"${_s1['implicit_carbon_price']:.2f}/t", "Cost of the next tonne avoided", "neutral")
+        with h4:
+            _abate = (_s1["cost_increase_usd"] / _s1["emission_reduction_tonnes"]) if _s1["emission_reduction_tonnes"] > 1 else 0.0
+            render_kpi_card("Avg Abatement Cost", f"${_abate:.2f}/t", "Extra cost / tonne avoided", "neutral")
+
+        _feas = frontier_df[frontier_df["Status"] == "Optimal"]
+        if len(_feas):
+            _floor_pct = float(_feas["Cap Fraction"].min()) * 100
+            st.caption(
+                f"Feasibility limit: caps tighter than about {_floor_pct:.0f}% of baseline are infeasible for this fleet "
+                f"(minimum achievable emissions ≈ {float(_feas['Total Emissions (Mt CO2)'].min()):.1f} Mt). "
+                "Beyond that point only the goal-programming compromise (Model 3) gives an answer."
+            )
+
+        d_left, d_right = st.columns(2)
+        with d_left:
+            st.markdown("**Where it lands: delivered price by demand center (Model 2)**")
+            if _ok2:
+                _cs = _s2["city_summary"].sort_values("Locational Marginal Price ($/MWh)", ascending=False)
+                fig_c, ax_c = plt.subplots(figsize=(6, 3.6), dpi=120)
+                ax_c.barh(_cs["Demand Center"], _cs["Locational Marginal Price ($/MWh)"], color="#1D4ED8")
+                ax_c.invert_yaxis()
+                ax_c.set_xlabel("LMP ($/MWh)", fontsize=9, fontweight="bold")
+                ax_c.grid(True, axis="x", linestyle="--", alpha=0.5)
+                plt.tight_layout()
+                st.pyplot(fig_c, use_container_width=True)
+                plt.close(fig_c)
+                _top = _cs.iloc[0]
+                st.caption(
+                    f"Highest price: {_top['Demand Center']} at \\${_top['Locational Marginal Price ($/MWh)']:.2f}/MWh. "
+                    f"Wheeling adds \\${_s2['total_transmission_cost']/1e6:,.0f} M over {_s2['weighted_avg_distance_km']:.0f} km on average."
+                )
+            else:
+                st.info("Solve **Model 2** to see which cities pay most to deliver this scenario.")
+        with d_right:
+            st.markdown("**The compromise: target vs achieved (Model 3)**")
+            if _ok3:
+                # Each goal as a % of its own target, so the three goals share one axis.
+                # Cost and emissions are "at most" goals (<= 100% is met); renewable is "at least" (>= 100% is met).
+                _gl = ["Cost", "Emissions", "Renewable"]
+                _pct = [
+                    100.0 * _s3["actual_cost"] / max(_s3["target_cost"], 1.0),
+                    100.0 * _s3["actual_emissions"] / max(_s3["target_emissions"], 1.0),
+                    100.0 * _s3["actual_renewable_mwh"] / max(_s3["target_renewable"], 1.0),
+                ]
+                _met_flags = [_s3["cost_achieved"], _s3["emissions_achieved"], _s3["renewable_achieved"]]
+                fig_g, ax_g = plt.subplots(figsize=(6, 3.6), dpi=120)
+                _bars = ax_g.bar(_gl, _pct, color=["#047857" if m else "#B91C1C" for m in _met_flags])
+                ax_g.axhline(100, color="#1E293B", linestyle="--", linewidth=1.2)
+                ax_g.text(2.45, 100, "target = 100%", ha="right", va="bottom", fontsize=8)
+                for _b, _v in zip(_bars, _pct):
+                    ax_g.text(_b.get_x() + _b.get_width() / 2, _v, f"{_v:.1f}%", ha="center", va="bottom", fontsize=8)
+                ax_g.set_ylabel("Achieved as % of target", fontsize=9, fontweight="bold")
+                ax_g.set_ylim(0, max(_pct + [100.0]) * 1.15)
+                ax_g.grid(True, axis="y", linestyle="--", alpha=0.5)
+                plt.tight_layout()
+                st.pyplot(fig_g, use_container_width=True)
+                plt.close(fig_g)
+                _met = sum([_s3["cost_achieved"], _s3["emissions_achieved"], _s3["renewable_achieved"]])
+                st.caption(f"{_met}/3 goals met (green). Red bars are goals traded away under the chosen weights: cost and emissions should be at or below 100%, renewable at or above 100%.")
+            else:
+                st.info("Solve **Model 3** to see which goals are met and which are traded away.")
+
+    st.markdown("---")
+    st.markdown("#### 📈 Cost-Emission Pareto Frontier Sweep")
+
     st.dataframe(frontier_df, use_container_width=True)
     
     # Frontier Chart

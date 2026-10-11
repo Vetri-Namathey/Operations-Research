@@ -105,14 +105,33 @@ def solve_model1(
     if base_status_str != "Optimal":
         return {
             "status": "Infeasible",
-            "message": f"Baseline model is {base_status_str}. Check demand vs fleet capacity.",
+            "message": (
+                f"Baseline model is {base_status_str}. Demand exceeds fleet capacity, or the "
+                f"renewable floor ({rho_floor:.0%}) exceeds what the available wind/solar/hydro can supply."
+            ),
             "total_capacity_mwh": sum(cap_limit.values()),
             "demand_mwh": demand_mwh
         }
         
     baseline_cost = pulp.value(base_prob.objective)
-    baseline_emissions = sum(e[i] * bx[i].value() for i in I)
-    
+
+    # The least-cost LP has many cost-tied optima, so its emissions depend on solver
+    # tie-breaking. Fix the baseline by a second stage: among all least-cost
+    # dispatches, take the one with the lowest emissions (a well-defined number).
+    tie_prob = pulp.LpProblem("Model1_Baseline_TieBreak", pulp.LpMinimize)
+    tx = {i: pulp.LpVariable(f"tx_{i}", lowBound=0) for i in I}
+    tie_prob += pulp.lpSum(e[i] * tx[i] for i in I), "Base_Emissions"
+    tie_prob += pulp.lpSum(c[i] * tx[i] for i in I) <= baseline_cost * (1 + 1e-8), "Base_CostLock"
+    tie_prob += pulp.lpSum(tx[i] for i in I) >= demand_mwh, "TB_Demand"
+    for i in I:
+        tie_prob += tx[i] <= cap_limit[i], f"TB_Cap_{i}"
+    tie_prob += (pulp.lpSum(tx[i] for i in R) - rho_floor * pulp.lpSum(tx[i] for i in I)) >= 0, "TB_Renewable"
+    tie_prob.solve(pulp.PULP_CBC_CMD(msg=False))
+    if pulp.LpStatus[tie_prob.status] == "Optimal":
+        baseline_emissions = sum(e[i] * tx[i].value() for i in I)
+    else:
+        baseline_emissions = sum(e[i] * bx[i].value() for i in I)
+
     # Determine effective emission cap E
     if emission_cap_tonnes is not None:
         E = float(emission_cap_tonnes)
