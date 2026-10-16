@@ -13,10 +13,15 @@ Run via:
 import os
 import sys
 import io
+import inspect
 import pandas as pd
 import numpy as np
 import streamlit as st
 import matplotlib.pyplot as plt
+
+# Backward and forward compatibility helper for full-width Streamlit components
+_USE_STRETCH_WIDTH = "width" in inspect.signature(st.button).parameters
+FW = {"width": "stretch"} if _USE_STRETCH_WIDTH else {"use_container_width": True}
 
 # Add root directory to sys.path so backend imports succeed
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -197,7 +202,7 @@ with st.sidebar:
         data=_template.to_csv(index=False),
         file_name="generator_dataset_template.csv",
         mime="text/csv",
-        use_container_width=True,
+        **FW,
     )
 
     # A different dataset invalidates every previously solved model and generated statistic.
@@ -231,7 +236,7 @@ with st.sidebar:
 """
         )
 
-    if st.button("🔄 Clear Cache & Reload Data", use_container_width=True):
+    if st.button("🔄 Clear Cache & Reload Data", **FW):
         st.cache_data.clear()
         st.rerun()
 
@@ -287,11 +292,11 @@ with tab1:
     )
     sb1, sb2, _sb3 = st.columns([1.2, 0.8, 3])
     with sb1:
-        if st.button("📊 Generate statistics", type="primary", use_container_width=True,
+        if st.button("📊 Generate statistics", type="primary", **FW,
                      disabled=not stat_choice, key="btn_generate_stats"):
             st.session_state["stats_selection"] = list(stat_choice)
     with sb2:
-        if st.button("Clear results", use_container_width=True, key="btn_clear_stats"):
+        if st.button("Clear results", **FW, key="btn_clear_stats"):
             st.session_state.pop("stats_selection", None)
 
     selected_stats = st.session_state.get("stats_selection")
@@ -300,20 +305,20 @@ with tab1:
     else:
         if "fuel_table" in selected_stats:
             st.markdown("##### Summary statistics by fuel")
-            st.dataframe(fleet_summary_by_fuel(df), use_container_width=True, hide_index=True)
+            st.dataframe(fleet_summary_by_fuel(df), **FW, hide_index=True)
         if "describe" in selected_stats:
             st.markdown("##### Descriptive statistics (numeric columns)")
             _num_cols = ["Nameplate Capacity (MW)", "cost_per_mwh_filled", "emission_rate_t_per_mwh",
                          "capacity_factor_clipped", "max_energy_mwh"]
-            st.dataframe(df[_num_cols].describe().T.round(3), use_container_width=True)
+            st.dataframe(df[_num_cols].describe().T.round(3), **FW)
         if "quality" in selected_stats:
             st.markdown("##### Data quality & eligibility")
-            st.dataframe(data_quality_report(df), use_container_width=True, hide_index=True)
+            st.dataframe(data_quality_report(df), **FW, hide_index=True)
         chart_keys = [k for k in ("capacity", "size", "merit", "cost_em", "provenance") if k in selected_stats]
         for i in range(0, len(chart_keys), 2):
             for col, key in zip(st.columns(2), chart_keys[i:i + 2]):
                 with col:
-                    st.image(chart_png(key, df, eligible), use_container_width=True)
+                    st.image(chart_png(key, df, eligible), **FW)
 
     with st.expander("🔍 View Filterable Fleet Master Table (First 100 rows)"):
         _fuel_options = sorted(df["Energy Source 1"].dropna().unique())
@@ -325,7 +330,7 @@ with tab1:
             "Nameplate Capacity (MW)", "cost_per_mwh_filled", "emission_rate_t_per_mwh",
             "capacity_factor_clipped", "cost_source", "Latitude", "Longitude"
         ] if c in filtered_view.columns]
-        st.dataframe(filtered_view[_table_cols].head(100), use_container_width=True)
+        st.dataframe(filtered_view[_table_cols].head(100), **FW)
 
 # ==========================================================================
 # TAB 2: MODEL 1 - LP ECONOMIC DISPATCH
@@ -378,7 +383,7 @@ with tab2:
         )
         
         m1_ranging = st.checkbox("Compute Cost-Coefficient Ranging Sensitivity", value=True)
-        run_m1 = st.button("🚀 Solve Model 1 Dispatch", type="primary", use_container_width=True)
+        run_m1 = st.button("🚀 Solve Model 1 Dispatch", type="primary", **FW)
 
     # Persist the current policy-parameter slider values so Tab 3 (Model 2) can
     # read one consistent demand / renewable-floor figure, regardless of whether
@@ -464,7 +469,7 @@ with tab2:
             p_c1, p_c2 = st.columns([1.2, 1.8])
             with p_c1:
                 donut_fig = plot_fuel_mix_donut(m1_res["fuel_mix"])
-                st.pyplot(donut_fig, use_container_width=True)
+                st.pyplot(donut_fig, **FW)
                 plt.close(donut_fig)
             with p_c2:
                 st.markdown("##### ⚡ Generation Mix by Fuel Type")
@@ -481,7 +486,7 @@ with tab2:
                             "emissions_tonnes": "Emissions (t CO2)"
                         }
                     ),
-                    use_container_width=True
+                    **FW
                 )
                 
             # Generator dispatch state
@@ -506,7 +511,7 @@ with tab2:
                     return f"{float(v):,.4f}"
                 for _col in ["Allowable Decrease ($/MWh)", "Allowable Increase ($/MWh)", "Lower Bound", "Upper Bound"]:
                     ranging_df[_col] = ranging_df[_col].map(_fmt_limit)
-                st.dataframe(ranging_df, use_container_width=True)
+                st.dataframe(ranging_df, **FW)
         else:
             st.error(f"❌ Optimization Infeasible: {m1_res.get('message')}")
             _minfe = m1_res.get("min_feasible_emissions")
@@ -570,7 +575,7 @@ with tab3:
         run_m2 = st.button(
             "🚀 Solve Model 2 Transmission",
             type="primary",
-            use_container_width=True,
+            **FW,
             disabled=not model1_ready
         )
 
@@ -624,11 +629,11 @@ with tab3:
                     "Demand Center", "Zone", "Delivered Share (%)", "Avg Delivery Distance (km)",
                     "Generation Cost ($M)", "Transmission Cost ($M)", "Locational Marginal Price ($/MWh)", "Renewable Share (%)"
                 ]],
-                use_container_width=True
+                **FW
             )
             
             st.markdown("##### 🛣️ Top Dispatched Plant-to-City Transmission Corridors")
-            st.dataframe(m2_res["top_corridors"].head(15), use_container_width=True)
+            st.dataframe(m2_res["top_corridors"].head(15), **FW)
         else:
             st.error(f"❌ Model 2 Failed: {m2_res.get('message')}")
 
@@ -658,7 +663,7 @@ with tab4:
         w_emiss = st.slider("Weight on Emission Overrun (w₂)", 0.1, 5.0, 1.0, 0.1)
         w_renew = st.slider("Weight on Renewable Under-target (w₃)", 0.1, 5.0, 1.0, 0.1)
         
-        run_m3 = st.button("🚀 Solve Goal Program", type="primary", use_container_width=True)
+        run_m3 = st.button("🚀 Solve Goal Program", type="primary", **FW)
         _m3_demand = float((st.session_state.get("m1_inputs") or {}).get("demand", DEMAND_D_MWH))
         st.caption(
             f"Linked from Model 1: demand = {_m3_demand/1e6:,.1f} TWh (targets are relative to the least-cost baseline at this demand)."
@@ -708,10 +713,10 @@ with tab4:
                 )
                 
             st.markdown("##### 📋 Goal Achievement & Deviation Analysis")
-            st.dataframe(m3_res["goals_summary"], use_container_width=True)
+            st.dataframe(m3_res["goals_summary"], **FW)
             
             st.markdown("##### ⚡ Resulting Generation Mix Under Goal Programming")
-            st.dataframe(m3_res["fuel_mix"][["Energy Source 1", "dispatched_mwh", "generation_share", "avg_cost_per_mwh", "emissions_tonnes"]], use_container_width=True)
+            st.dataframe(m3_res["fuel_mix"][["Energy Source 1", "dispatched_mwh", "generation_share", "avg_cost_per_mwh", "emissions_tonnes"]], **FW)
         else:
             st.error(f"❌ Model 3 Failed: {m3_res.get('message')}")
 
@@ -771,7 +776,7 @@ with tab5:
                 ax_c.set_xlabel("LMP ($/MWh)", fontsize=9, fontweight="bold")
                 ax_c.grid(True, axis="x", linestyle="--", alpha=0.5)
                 plt.tight_layout()
-                st.pyplot(fig_c, use_container_width=True)
+                st.pyplot(fig_c, **FW)
                 plt.close(fig_c)
                 _top = _cs.iloc[0]
                 st.caption(
@@ -802,7 +807,7 @@ with tab5:
                 ax_g.set_ylim(0, max(_pct + [100.0]) * 1.15)
                 ax_g.grid(True, axis="y", linestyle="--", alpha=0.5)
                 plt.tight_layout()
-                st.pyplot(fig_g, use_container_width=True)
+                st.pyplot(fig_g, **FW)
                 plt.close(fig_g)
                 _met = sum([_s3["cost_achieved"], _s3["emissions_achieved"], _s3["renewable_achieved"]])
                 st.caption(f"{_met}/3 goals met (green). Red bars are goals traded away under the chosen weights: cost and emissions should be at or below 100%, renewable at or above 100%.")
@@ -812,7 +817,7 @@ with tab5:
     st.markdown("---")
     st.markdown("#### 📈 Cost-Emission Pareto Frontier Sweep")
 
-    st.dataframe(frontier_df, use_container_width=True)
+    st.dataframe(frontier_df, **FW)
     
     # Frontier Chart
     fig_f, (ax_f1, ax_f2) = plt.subplots(1, 2, figsize=(12, 4.5), dpi=120)
@@ -831,7 +836,7 @@ with tab5:
     ax_f2.grid(True, linestyle="--", alpha=0.5)
     
     plt.tight_layout()
-    st.pyplot(fig_f, use_container_width=True)
+    st.pyplot(fig_f, **FW)
     plt.close(fig_f)
 
     st.markdown("---")
@@ -869,7 +874,7 @@ with tab5:
             "Key result": f"{_met}/3 goals met; weighted penalty {_r3['penalty_objective']:.4f}",
         })
     if _cmp:
-        st.dataframe(pd.DataFrame(_cmp), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(_cmp), **FW, hide_index=True)
     else:
         st.info("Solve one or more models in tabs 2-4 and they will be compared here side by side.")
 
@@ -883,7 +888,7 @@ with tab5:
             data=df.to_csv(index=False),
             file_name="texas_power_fleet_master.csv",
             mime="text/csv",
-            use_container_width=True
+            **FW
         )
     with e_c2:
         m1_res_export = st.session_state.get("m1_result")
@@ -893,13 +898,13 @@ with tab5:
                 data=m1_res_export["solution_df"].to_csv(index=False),
                 file_name="model1_dispatch_solution.csv",
                 mime="text/csv",
-                use_container_width=True
+                **FW
             )
         else:
             st.button(
                 "📥 Download Model 1 Dispatch CSV",
                 disabled=True,
-                use_container_width=True,
+                **FW,
                 help="Run Model 1 in the Economic Dispatch tab first."
             )
     with e_c3:
@@ -908,7 +913,7 @@ with tab5:
             data=frontier_df.to_csv(index=False),
             file_name="emission_frontier_scenarios.csv",
             mime="text/csv",
-            use_container_width=True
+            **FW
         )
 
 render_footer()

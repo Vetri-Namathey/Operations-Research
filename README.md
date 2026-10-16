@@ -132,7 +132,8 @@ flowchart TD
 
 ### 1. Installation
 ```bash
-pip install pandas numpy matplotlib openpyxl pulp streamlit scipy
+pip install -r requirements.txt
+# or: pip install pandas numpy matplotlib openpyxl "pulp<3" streamlit scipy
 ```
 
 ### 2. Launch the Interactive Web Dashboard
